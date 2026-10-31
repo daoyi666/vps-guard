@@ -6,15 +6,15 @@ umask 077
 for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "缺少依赖: $tool" >&2; exit 1; }; done
 stage=$(mktemp -d "${TMPDIR:-/tmp}/vpsguard.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
-base='https://raw.githubusercontent.com/daoyi666/vps-guard/228beea9dd30b513b94b862b7653306fd83d8082'
+base='https://raw.githubusercontent.com/daoyi666/vps-guard/808ef3ffb4f59cc4a8b7c1aab953ef1d59627ed2'
 for file in server-guard.sh backends.sh selinux.sh install.sh; do
  curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 120 --output "$stage/$file" "$base/$file"
 done
 (cd "$stage" && sha256sum --check --status <<'SUMS'
-c532d1a20e7d2a9dcafa94b8f74112b962a093b42ddeaa7f42481faf290a4f45  server-guard.sh
-a327b2246c45ef0929d634451d68a1000f2dc4543715b5e3184a71fc528d97d9  backends.sh
+9a3b69d1b1c21db10be7ff3d55807abc60c0e9d6a0fbbbbc6d00a8706e2fa67f  server-guard.sh
+e776eef3978aee472ba4486980ed4dd6cc740c3aaea723c15cc99196dd95f8cf  backends.sh
 873f5ba3b6c1a5d06a9bb0e8580ad7489225bc8c8e39b98fecd162b1ddddbe3d  selinux.sh
-90f707f3127e455d952b0fd28db8c3ba573c8d738f4ddc51dd375367931ef256  install.sh
+322d9662534974d951dd84ee61bc8752b6337f32747f136f12967245e88c192f  install.sh
 SUMS
 ) || { echo '下载文件校验失败，已停止安装' >&2; exit 1; }
 echo '加固脚本校验通过。'
