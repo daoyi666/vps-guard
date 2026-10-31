@@ -18,6 +18,8 @@ sudo --preserve-env=SSH_CONNECTION vpsguard
 
 安装过程不修改防火墙或 SSH 配置。菜单中的变更需要预览及确认；启用 Fail2ban 不要求先启动防火墙。详细操作、依赖和回退说明见[操作手册](MANUAL.md)。
 
+如服务器尚未安装或启用防火墙，选择 **15 安装并启用防火墙**：Debian/Ubuntu 使用 UFW，RHEL/Rocky/Alma 使用 firewalld。脚本先识别和放行当前会话、配置及监听中的全部 SSH 端口，再启用并核对防火墙；已有其他管理器或不支持的规则会提前拒绝。业务端口需随后按需放行。
+
 ## 来源与许可
 
 本工具来自 VPS Manager 的独立服务器加固模块，基于 Bash 开发，采用 [GPL-3.0](LICENSE)。
