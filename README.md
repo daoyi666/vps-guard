@@ -104,9 +104,3 @@ NO_COLOR=1 vps-guard
 ```
 
 完整命令行用法、依赖和支持边界见[操作手册](MANUAL.md)。
-
-## 来源与许可
-
-本工具来自 VPS Manager 的独立服务器加固模块，采用 [GPL-3.0](LICENSE)。
-
-流程设计参考 [avsba001/vps-secure](https://github.com/avsba001/vps-secure) 的分步执行与备份思路，以及 [BeacherZ/key.sh](https://github.com/BeacherZ/key.sh) 的防护管理分组、SSH 端口检查与 Fail2ban 联动思路，采用独立实现。
