@@ -28,13 +28,11 @@ vps-guard
 
 **更新已有安装**：重新执行上方安装命令。普通用户启动时通过 sudo 提权，并保留当前 SSH 会话信息。
 
-**测试未发布的本地修改**：在服务器上的代码目录运行 `sudo bash install.sh`。在线安装命令仍使用 bootstrap 固定的已发布版本；自行发布步骤见[操作手册](MANUAL.md#分发与验证)。
-
 支持 Debian 11+、Ubuntu 22.04+、Rocky Linux / AlmaLinux / RHEL 8+、CentOS Stream 9+。运行需要 systemd、Bash 4.4+、curl、GNU 工具、flock、OpenSSH、ss，以及 root 或 sudo 权限。不支持 CentOS 7。
 
 ## 菜单速查
 
-主菜单按“防火墙 → TCP端口 → SSH → Fail2ban → 状态与维护 → 清空规则”分组。原 **1–20** 编号保留，SSH 分组增加 **21 公钥指纹与导入**。
+主菜单按“防火墙 → TCP端口 → SSH → Fail2ban → 状态与维护 → 清空规则”分组。SSH 功能包含端口迁移、登录加固和公钥管理。
 
 | 功能 | 菜单编号与操作 |
 | --- | --- |
@@ -104,7 +102,7 @@ vps-guard apply ssh-key-import --user root --key-file /root/new-keys.pub --apply
 2. 保留原会话，在客户端新建一个仅允许公钥认证的连接，例如：
 
    ```bash
-   ssh -o ControlMaster=no -o ControlPath=none -o PreferredAuthentications=publickey -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -i ~/.ssh/id_ed25519 -p 2222 root@你的服务器地址
+   ssh -o ControlMaster=no -o ControlPath=none -o PreferredAuthentications=publickey -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -i ~/.ssh/id_ed25519 -p 2222 root@example.com
    ```
 
 3. 在这条新连接建立后的 **5 分钟内**运行 `vps-guard`，选择 **10**。工具将进程链、当前连接和本次启动的 journal 认证日志交叉核对，并检查登录公钥仍在有效公钥文件中及其权限。
@@ -137,8 +135,6 @@ Fail2ban 服务已经运行时，启用或重新配置只重建本工具 jail，
 变更前统一使用 `[y/N]`：`Y/y` 执行，`N/n` 或回车取消。成功后立即生效，普通操作可在同一连接连续执行，无执行后的二次确认或自动回退。关闭密码或旧 SSH 端口前必须从已验证的新连接执行。部分步骤失败时，已完成的变更可能保留，工具会报告失败结果。
 
 端口、SSH、Fail2ban 及防火墙启停变更会保存备份，可通过 **18** 查看编号、执行结果和校验状态。首次安装防火墙的菜单 1 不创建编号备份。备份供检查及手工处理使用，工具没有恢复入口；位置和范围见[备份说明](MANUAL.md#备份与结果)。
-
-升级后首次进入菜单或执行变更时，会停用旧版确认/回退任务并归档旧待确认记录，保留当前配置和原备份。恢复、确认和回退功能已取消。
 
 终端以颜色区分内容：青蓝色为标题/信息，绿色为启用/成功，黄色为提醒/确认，红色为错误/删除/清空，紫色为输入。重定向或管道输出使用纯文本，也可手动关闭颜色：
 
