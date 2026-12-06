@@ -17,7 +17,7 @@ vps-guard
 
 ## 菜单与颜色
 
-主菜单顶部显示只读实时仪表盘（防火墙、SSH、Fail2ban 当前状态及下一步提示），下方分为 5 个一级模块：
+主菜单顶部显示只读实时仪表盘（防火墙、SSH、Fail2ban 当前状态及下一步提示），下方分为 6 个一级模块：
 
 SSH 摘要来自 `sshd -T` 的全局配置，不覆盖特定账户或来源的 `Match` 规则。密码认证与键盘交互认证均会检查；读取失败或无法确认可用的公钥认证时提示进一步检查。关闭原登录方式前仍需用独立连接验证。
 
@@ -28,31 +28,38 @@ SSH 摘要来自 `sshd -T` 的全局配置，不覆盖特定账户或来源的 `
 | **1** 防火墙管理 | `1 → 3` | 重启/重载防火墙 |
 | **1** 防火墙管理 | `1 → 4` | 关闭防火墙并禁用开机启动，保留已保存规则 |
 | **1** 防火墙管理 | `1 → 5` | 清空本工具端口（保留 SSH） |
-| **1** 防火墙管理 | `1 → 6` | 清空全部受支持规则 |
-| **2** TCP 端口管理 | `2 → 1` | 查看 SSH 保护端口及本工具端口 |
-| **2** TCP 端口管理 | `2 → 2` | 添加本工具 TCP 放行端口 |
-| **2** TCP 端口管理 | `2 → 3` | 修改本工具 TCP 端口 |
-| **2** TCP 端口管理 | `2 → 4` | 删除本工具普通 TCP 端口 |
-| **3** SSH 与公钥管理 | `3 → 1` | 查看 SSH 配置与认证状态 |
-| **3** SSH 与公钥管理 | `3 → 2` | 查看目标账户公钥指纹，追加导入公钥 |
-| **3** SSH 与公钥管理 | `3 → 3` | 新增 SSH 端口并同步防护，保留原端口 |
+| **1** 防火墙管理 | `1 → 6` | 清空全部受支持规则（需输入 `CLEAR` 确认） |
+| **2** 端口管理 | `2 → 1` | 查看 SSH 保护端口及本工具 TCP/UDP 端口 |
+| **2** 端口管理 | `2 → 2` | 添加放行端口或范围（支持 `tcp`/`udp`/`both`、范围 `30000-30010/udp` 与自动去重批量） |
+| **2** 端口管理 | `2 → 3` | 修改本工具 TCP/UDP 端口或范围 |
+| **2** 端口管理 | `2 → 4` | 删除本工具普通 TCP/UDP 端口或范围（支持批量） |
+| **3** SSH 与公钥管理 | `3 → 1` | 查看 SSH 配置、监听地址、激活模式与认证状态 |
+| **3** SSH 与公钥管理 | `3 → 2` | 公钥管理：查看指纹、导入、删除指定行公钥（检测当前会话密钥告警）、切换目标账户 |
+| **3** SSH 与公钥管理 | `3 → 3` | 新增 SSH 端口并同步防护，保留原端口并输出测试连接命令 |
 | **3** SSH 与公钥管理 | `3 → 4` | 核实公钥登录后关闭密码和键盘交互认证 |
-| **3** SSH 与公钥管理 | `3 → 5` | 从新端口连接中关闭旧 SSH 端口 |
+| **3** SSH 与公钥管理 | `3 → 5` | 从新端口连接中关闭旧 SSH 端口（展示候选旧端口） |
 | **4** Fail2ban 防护 | `4 → 1` | 查看状态与封禁列表 |
 | **4** Fail2ban 防护 | `4 → 2` | 安装并启用本工具 SSH 防护 |
-| **4** Fail2ban 防护 | `4 → 3` | 配置防护参数并启用本工具防护 |
+| **4** Fail2ban 防护 | `4 → 3` | 配置防护参数并启用（交互支持 `10m`/`1h`/`1d`） |
 | **4** Fail2ban 防护 | `4 → 4` | 停用本工具 SSH jail |
 | **4** Fail2ban 防护 | `4 → 5` | 重启整个 Fail2ban 服务 |
-| **4** Fail2ban 防护 | `4 → 6` | 解封 IP |
-| **4** Fail2ban 防护 | `4 → 7` | 添加持久白名单 IP |
+| **4** Fail2ban 防护 | `4 → 6` | 解封 IP（带编号封禁列表，支持输入编号、IP 或 `all` 一键全解） |
+| **4** Fail2ban 防护 | `4 → 7` | 添加持久白名单 IP 或 CIDR 网段 |
 | **4** Fail2ban 防护 | `4 → 8` | 查看日志 |
-| **4** Fail2ban 防护 | `4 → 9` | 递增封禁设置 |
+| **4** Fail2ban 防护 | `4 → 9` | 递增封禁设置（交互支持 `y/n` 及 `7d`） |
+| **4** Fail2ban 防护 | `4 → 10` | 移除白名单 IP 或 CIDR 网段（保护环回与当前管理 IP） |
 | **5** 状态与备份 | `5 → 1` | 查看综合状态 |
 | **5** 状态与备份 | `5 → 2` | 查看完整防火墙规则 |
 | **5** 状态与备份 | `5 → 3` | 查看配置备份及执行结果 |
+| **5** 状态与备份 | `5 → 4` | 公网暴露监听端口与基础安全体检（只读） |
+| **5** 状态与备份 | `5 → 5` | 清理旧备份（保留最近 N 份，默认 10 份） |
+| **5** 状态与备份 | `5 → 6` | 卸载 VPS Guard 工具本体（自动识别安装目录并在卸载后退出） |
+| **6** 新机加固向导 | `6` | 实时 Checklist 引导完成首次基础加固 |
 | **0** 退出 / 返回 | `0` | 退出主菜单；子菜单中返回上级 |
 
 恢复、确认和回退功能已移除。命令行动作名称不变，自动化调用应使用这些名称。操作前使用 `[y/N]`，Y/y 执行，N/n、回车或输入结束取消，其他输入重新提示。交互终端下执行操作或查看输出后会提示“按回车键继续”，防止结果被菜单顶出屏幕；非交互管道输入不会阻塞等待。
+
+菜单清空全部受支持规则使用 `CLEAR` 确认。删除公钥时，若账户不允许单独使用密码认证（包括 root 的 `PermitRootLogin prohibit-password` 或要求公钥的组合认证），禁止删除最后一条有效公钥；应用前持锁重新核对配置和文件摘要。
 
 青蓝色用于标题和查看信息，绿色用于启用及成功状态，黄色用于提醒或执行前确认，红色用于错误、删除和清空，紫色用于输入，灰色用于退出或取消。重定向、管道、TERM=dumb 或非空 NO_COLOR 使用纯文本；错误颜色按 stderr 是否连接终端判断。例如 `NO_COLOR=1 vps-guard`。
 
@@ -71,13 +78,19 @@ SSH 摘要来自 `sshd -T` 的全局配置，不覆盖特定账户或来源的 `
 菜单只接受 `--lang zh/en`，默认中文。非交互使用明确的子命令，写操作必须加 --apply：
 
 ```bash
+vps-guard --help
+vps-guard --version
 sudo --preserve-env=SSH_CONNECTION bash ./server-guard.sh ports
 sudo bash ./server-guard.sh rules
 sudo bash ./server-guard.sh backups
 sudo bash ./server-guard.sh status
+sudo bash ./server-guard.sh audit
 sudo bash ./server-guard.sh ssh-status
 sudo --preserve-env=SSH_CONNECTION bash ./server-guard.sh plan firewall-allow --port 8443
 sudo --preserve-env=SSH_CONNECTION bash ./server-guard.sh apply firewall-allow --port 8443 --apply
+sudo --preserve-env=SSH_CONNECTION bash ./server-guard.sh apply firewall-allow --port 51820 --proto udp --apply
+sudo --preserve-env=SSH_CONNECTION bash ./server-guard.sh apply firewall-allow --port 30000-30010 --proto udp --apply
+sudo --preserve-env=SSH_CONNECTION bash ./server-guard.sh apply firewall-allow --port 443 --proto both --apply
 sudo --preserve-env=SSH_CONNECTION bash ./server-guard.sh apply firewall-edit --port 8443 --to-port 8543 --apply
 sudo --preserve-env=SSH_CONNECTION bash ./server-guard.sh apply firewall-delete --port 8543 --apply
 sudo --preserve-env=SSH_CONNECTION bash ./server-guard.sh apply ssh-port --port 2222 --apply
@@ -86,6 +99,9 @@ sudo --preserve-env=SSH_CONNECTION bash ./server-guard.sh plan ssh-key-only
 sudo --preserve-env=SSH_CONNECTION bash ./server-guard.sh apply ssh-key-only --apply
 # 从新端口（例如2222）连接后，关闭旧端口22：
 sudo --preserve-env=SSH_CONNECTION bash ./server-guard.sh apply ssh-close-port --port 22 --apply
+# 删除指定行公钥：
+sudo bash ./server-guard.sh plan ssh-key-delete --user root --key-line 2
+sudo bash ./server-guard.sh apply ssh-key-delete --user root --key-line 2 --apply
 sudo --preserve-env=SSH_CONNECTION bash ./server-guard.sh apply fail2ban-enable --maxretry 5 --findtime 600 --bantime 3600 --apply
 sudo --preserve-env=SSH_CONNECTION bash ./server-guard.sh apply firewall-disable --apply
 sudo --preserve-env=SSH_CONNECTION bash ./server-guard.sh apply firewall-start --apply
@@ -93,10 +109,14 @@ sudo --preserve-env=SSH_CONNECTION bash ./server-guard.sh apply firewall-restart
 sudo bash ./server-guard.sh fail2ban-status
 sudo bash ./server-guard.sh fail2ban-logs
 sudo --preserve-env=SSH_CONNECTION bash ./server-guard.sh apply fail2ban-unban --ip 198.51.100.7 --apply
-sudo --preserve-env=SSH_CONNECTION bash ./server-guard.sh apply fail2ban-whitelist --ip 2001:db8::99 --apply
+sudo --preserve-env=SSH_CONNECTION bash ./server-guard.sh apply fail2ban-unban --ip all --apply
+sudo --preserve-env=SSH_CONNECTION bash ./server-guard.sh apply fail2ban-whitelist --ip 198.51.100.0/24 --apply
+sudo --preserve-env=SSH_CONNECTION bash ./server-guard.sh apply fail2ban-whitelist-remove --ip 198.51.100.0/24 --apply
+sudo bash ./server-guard.sh apply backups-prune --keep 10 --apply
+sudo bash ./server-guard.sh apply uninstall --apply
 ```
 
-plan 和 --dry-run 仅预览，不安装、不创建备份、不迁移旧任务。ports 列出 SSH 保护端口及本工具普通 TCP 端口；rules 显示实际管理器规则，包括本工具之外的规则。UFW 同时显示编号规则和 show raw；iptables 输出双栈运行快照；nftables 输出运行规则；firewalld 输出运行与永久区域。
+plan 和 --dry-run 仅预览，不安装、不创建备份、不迁移旧任务。ports 列出 SSH 保护端口及本工具 TCP/UDP 端口和范围；rules 显示实际管理器规则，包括本工具之外的规则。UFW 同时显示编号规则和 show raw；iptables 输出双栈运行快照；nftables 输出运行规则；firewalld 输出运行与永久区域。修改端口时保持原协议；切换 TCP/UDP 应分别添加新规则和删除旧规则。
 
 `--scope all` 仅用于 `firewall-clear`；`--port` 仅用于端口新增、修改、删除及 SSH 新增/关闭端口，不能用于限定清空范围。`plan` 不接受 `--apply`，只读查询不接受 `--dry-run` 等执行选项。旧版兼容入口 `recover --apply` 不接受其他动作、端口或后端参数。
 
@@ -151,7 +171,7 @@ vps-guard plan ssh-key-import --user root --key-url https://你的地址/keys
 
 菜单留空时不重新传入该参数，所以手工配置的 `10m`、`1h` 等 Fail2ban 有效表达式也会保留；新输入仍要求上述范围内的整数秒。已有 enabled 的布尔别名（yes/on/1、no/off/0）及大小写、尾部空格会按同一启停含义处理，避免 SSH 端口同步遗漏运行中的防护。
 
-主菜单 **4** 进入 Fail2ban 防护子菜单，集中提供：1 状态及封禁列表、2 安装启用、3 参数并启用、4 停用本工具 jail、5 重启整个 Fail2ban 服务、6 解封 IP、7 添加持久白名单、8 日志、9 递增封禁、0 返回主菜单。查看不要求 SSH_CONNECTION，也不自动安装。白名单仅接受单个 IPv4/IPv6 地址，保留已有白名单及当前管理来源；更新参数、停用和 SSH 端口同步也保留这些地址。启用的 jail 添加白名单时同时解封该地址。解封仅修改运行状态，不加入白名单。
+主菜单 **4** 进入 Fail2ban 防护子菜单，集中提供：1 状态及封禁列表、2 安装启用、3 参数并启用、4 停用本工具 jail、5 重启整个 Fail2ban 服务、6 解封 IP、7 添加持久白名单、8 日志、9 递增封禁、10 移除白名单、0 返回主菜单。查看不要求 SSH_CONNECTION，也不自动安装。白名单接受 IPv4/IPv6 地址或 CIDR 网段（拒绝 /0），更新时保留其他条目、环回及当前管理来源。向启用的 jail 添加单个地址时会解封该地址；添加网段时不执行网段内已有封禁的批量解封。解封支持编号、地址或 `all`，仅作用于本工具 jail，不加入白名单。
 
 启用及同步仅管理 `[server-guard-sshd]`，保留同文件中的其他节及本工具未知设置，不修改其他配置文件。停用使用 `reload --if-exists server-guard-sshd`，不停止或重新加载其他 jail，重复停用也可执行。启用或 SSH 同步重建本工具 jail 时，未到期封禁依赖其持久数据库恢复，可能有短暂间隙。`4 → 5` 的服务重启会涉及全部 jail，执行前明确提示；不会卸载软件。日志同时显示最近 80 条 systemd 记录及存在时的最近 40 行 `/var/log/fail2ban.log`。
 
@@ -217,7 +237,15 @@ SELinux 保留 Enforcing/Permissive 状态，校验完整/本地策略、活动�
 
 ## 备份与结果
 
-状态目录 `/var/lib/server-guard` 为 root 0700，备份及元数据为 0600，拒绝符号链接状态树。为了兼容旧版，备份仍存储在 `transactions/编号/`，其目录名不是待确认流程。latest 记录最近准备执行的备份编号，result 为 running/applied/failed，audit.log 记录执行结果。日志不记录密码。
+状态目录 `/var/lib/server-guard` 为 root 0700，备份及元数据为 0600，拒绝符号链接状态树。为了兼容旧版，备份仍存储在 `transactions/编号/`，其目录名不是待确认流程。
+
+采用**按需轻量化备份 + 自动滚动保留**：
+
+- **创建备份的操作**：端口增改删清、SSH 改端口/仅密钥/关旧端口、公钥导入/删除、Fail2ban 启用/停用/白名单增删，按本次涉及的文件范围创建备份（例如改公钥备份 `sshd_config` 与目标 `authorized_keys`，改 Fail2ban 备份 `server-guard.local`）。
+- **不创建编号备份的操作**：Fail2ban 解封/重启、防火墙启停/重载及首次安装。防火墙启停/重载仍可能补齐持久化 SSH 放行规则、调整服务自启状态，并非仅修改内存规则；操作中的临时快照会在结束后清理。
+- **自动滚动保留**：每次创建备份成功后自动保留最近 **20** 份（可通过环境变量 `GUARD_BACKUP_KEEP` 调整，或通过 `5 → 5` / `backups-prune --keep N` 手动清理），始终保留 `latest` 指向的最新备份。
+
+latest 记录最近一次配置备份的编号，result 为 running/applied/failed，audit.log 记录变更及备份清理结果。日志不记录密码。
 
 backups 验证备份校验和并显示动作、后端和结果，不显示保存的 SSH 会话地址。编号前 14 位是 UTC 创建时间。备份保存操作前状态；损坏或不完整的备份显示 integrity=invalid。保留旧 schema-2/3 的只读校验，新备份使用 schema-4。没有脚本内恢复入口。
 
@@ -227,7 +255,7 @@ bootstrap 固定同一提交的文件并校验 SHA256。fetch.sh 只下载、校
 
 本地修改尚未发布时，在代码目录执行 `sudo bash install.sh` 安装本地版本；在线 bootstrap 仍会安装它所固定的已发布版本。自行发布时，先提交功能代码，再运行 `python3 tools/pin-bootstrap.py` 更新 bootstrap 的固定提交及四个文件的 SHA256，审核并提交 bootstrap 后一并推送。该辅助脚本不会提交或推送；功能脚本有未提交修改时拒绝更新。推送后运行 `bash bootstrap.sh --check` 验证在线下载。
 
-Linux 隔离夹具需要 root 和独立 TMPDIR，真实 Unix 权限必须有效。网络及服务命令经过严格适配器，断言写入前已备份，不会操作宿主真实防火墙或 SSH。测试命令：
+Linux 隔离夹具需要 root 和独立 TMPDIR，真实 Unix 权限必须有效。网络及服务命令经过严格适配器，检查配置备份或服务操作锁及审计流程，不会操作宿主真实防火墙或 SSH。测试命令：
 
 ```bash
 TMPDIR=/path/to/isolated-tmp bash tests/guard_test.sh

@@ -103,3 +103,19 @@ touch "$GUARD_TEST_ROOT/fixture/legacy-disable-fail"
 reject apply fail2ban-enable --apply
 [[ -f $GUARD_TEST_ROOT/var/lib/server-guard/pending && ! -f $GUARD_TEST_ROOT/etc/fail2ban/jail.d/server-guard.local ]]
 ok 'Failed legacy job cancellation stops the new operation and retains the old record'
+reset_fixture ufw
+run apply fail2ban-enable --apply >/dev/null
+! grep -q 'sshd_config\|etc/ufw' "$(backup_dir)/paths"
+run apply fail2ban-unban --ip 198.51.100.7 --apply >/dev/null
+run apply fail2ban-restart --apply >/dev/null
+[[ $(find "$GUARD_TEST_ROOT/var/lib/server-guard/transactions" -mindepth 1 -maxdepth 1 -type d | wc -l) == 1 ]]
+[[ ! -e $GUARD_TEST_ROOT/var/lib/server-guard/.runtime-op ]]
+grep -q ' applied - fail2ban-unban$' "$GUARD_TEST_ROOT/var/lib/server-guard/audit.log"
+grep -q ' applied - fail2ban-restart$' "$GUARD_TEST_ROOT/var/lib/server-guard/audit.log"
+GUARD_BACKUP_KEEP=2 run apply firewall-allow --port 8443 --apply >/dev/null
+grep -q '^etc/ufw$' "$(backup_dir)/paths"
+! grep -q 'sshd_config' "$(backup_dir)/paths"
+GUARD_BACKUP_KEEP=2 run apply firewall-allow --port 8444 --apply >/dev/null
+GUARD_BACKUP_KEEP=2 run apply firewall-allow --port 8445 --apply >/dev/null
+[[ $(find "$GUARD_TEST_ROOT/var/lib/server-guard/transactions" -mindepth 1 -maxdepth 1 -type d | wc -l) == 2 ]]
+ok 'Scoped backups archive only affected files, runtime actions skip backup dirs, and auto-prune enforces rolling retention'

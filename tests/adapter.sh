@@ -6,7 +6,15 @@ cmd=$1; shift
 printf '%s' "$cmd" >> "$F/log"; printf ' <%s>' "$@" >> "$F/log"; printf '\n' >> "$F/log"
 bad() { echo "UNEXPECTED adapter command: $cmd $*" >&2; exit 97; }
 mutation() {
- local latest transaction
+ local latest transaction runtime_op
+ if [[ -f $R/var/lib/server-guard/.runtime-op ]]; then
+  runtime_op=$(cat "$R/var/lib/server-guard/.runtime-op")
+  case $runtime_op in
+   fail2ban-unban|fail2ban-restart|firewall-start|firewall-restart|firewall-disable)
+    printf 'MUTATE %s %s\n' "$cmd" "$*" >> "$F/log"
+    return 0;;
+  esac
+ fi
  [[ -f $R/var/lib/server-guard/latest ]] || { echo 'network write before backup prepared' >&2; exit 96; }
  latest=$(cat "$R/var/lib/server-guard/latest")
  [[ $latest =~ ^[0-9]{14}-[a-f0-9]{16}$ ]] || exit 96
@@ -137,7 +145,10 @@ case $cmd in
    '-H -ltnp')
     printf 'LISTEN 0 128 [::]:2022 [::]:* users:(("sshd",pid=50,fd=3))\n'
     if [[ -f $F/ssh-listeners && ! -f $F/ssh-listener-missing ]]; then cat "$F/ssh-listeners"; fi
-    if [[ -f $F/port-occupied ]]; then printf 'LISTEN 0 128 [::]:2299 [::]:* users:(("nginx",pid=51,fd=4))\n'; fi;;
+    if [[ -f $F/port-occupied ]]; then printf 'LISTEN 0 128 [::]:2299 [::]:* users:(("nginx",pid=51,fd=4))\n'; fi
+    if [[ -f $F/exposed-tcp ]]; then cat "$F/exposed-tcp"; fi;;
+   '-H -lunp')
+    if [[ -f $F/exposed-udp ]]; then cat "$F/exposed-udp"; fi;;
    '-H -tn state established') read -r cip cp sip sp <<< "${SSH_CONNECTION:?}"; printf '0 0 [%s]:%s [%s]:%s\n' "$sip" "$sp" "$cip" "$cp";;
    *) bad "$@";;
   esac;;
@@ -265,7 +276,7 @@ case $cmd in
    -d) if [[ -f $F/no-ban-database ]]; then echo "['set', 'dbfile', None]"; elif [[ -f $F/firewalld-ban-action ]]; then echo firewall-cmd; else echo nft; fi;;
    'get dbfile') if [[ -f $F/no-ban-database ]]; then echo None; else printf 'Current database file is:\n`- /var/lib/fail2ban/fail2ban.sqlite3\n'; fi;;
    status) [[ $(cat "$F/services/fail2ban.active") == 1 ]] || exit 1; printf 'Status\n`- Jail list: server-guard-sshd\n';;
-   'status server-guard-sshd') [[ ! -f $F/fail2ban-jail-fail && $(cat "$F/services/fail2ban.active") == 1 && -f $R/etc/fail2ban/jail.d/server-guard.local ]] && grep -Eq '^enabled[[:space:]]*=[[:space:]]*true$' "$R/etc/fail2ban/jail.d/server-guard.local" || exit 1; printf 'Status for the jail: server-guard-sshd\n  Currently banned: 1\n  Banned IP list: 198.51.100.7\n';;
+   'status server-guard-sshd') [[ ! -f $F/fail2ban-jail-fail && $(cat "$F/services/fail2ban.active") == 1 && -f $R/etc/fail2ban/jail.d/server-guard.local ]] && grep -Eq '^enabled[[:space:]]*=[[:space:]]*true$' "$R/etc/fail2ban/jail.d/server-guard.local" || exit 1; if [[ -f $F/dual-stack-bans ]]; then printf 'Status for the jail: server-guard-sshd\n  Currently banned: 2\n  Banned IP list: 198.51.100.7 2001:db8::7\n'; else printf 'Status for the jail: server-guard-sshd\n  Currently banned: 1\n  Banned IP list: 198.51.100.7\n'; fi;;
    'reload'|'reload server-guard-sshd'|'reload --restart server-guard-sshd'|'reload --restart --if-exists server-guard-sshd'|'reload --if-exists server-guard-sshd') mutation "$@"; [[ ! -f $F/fail2ban-reload-fail ]] || exit 1;;
    'set server-guard-sshd unbanip '*) [[ $# == 4 ]] || bad "$@"; mutation "$@";;
    *) bad "$@";;

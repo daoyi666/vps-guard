@@ -10,9 +10,12 @@ grep -q 'Fail2ban：' "$work/menu-default"
 ! grep -q '^MUTATE' "$GUARD_TEST_ROOT/fixture/log"
 for language in zh en; do
  printf '0\n' | run menu --lang "$language" > "$work/menu-order-$language"
- numbers=$(awk '/^( 1| 2| 3| 4| 5| 0) / {print $1}' "$work/menu-order-$language" | tr '\n' ' ')
- [[ $numbers == "1 2 3 4 5 0 " ]]
+ numbers=$(awk '/^( 1| 2| 3| 4| 5| 6| 0) / {print $1}' "$work/menu-order-$language" | tr '\n' ' ')
+ [[ $numbers == "1 2 3 4 5 6 0 " ]]
 done
+run --help > "$work/help-zh"; grep -q 'backups-prune' "$work/help-zh"
+run --help --lang en > "$work/help-en"; grep -q 'ssh-key-delete' "$work/help-en"
+run --version > "$work/version"; grep -q '^VPS Guard ' "$work/version"
 ! grep -q '14 确认变更\|15 手工回退\|13 恢复防火墙\|21 公钥' "$work/menu-default"
 if printf '0\n' | run menu --dry-run > "$work/menu-rejected" 2>&1; then exit 1; fi
 if printf '0\n' | run menu --backend nftables > "$work/menu-rejected" 2>&1; then exit 1; fi
@@ -51,7 +54,7 @@ grep -q 'status=applied integrity=ok' "$work/menu-policy-twice"
 ! grep -q 'one pending transaction' "$work/menu-policy-twice"
 no_recovery
 ok 'Repeated Fail2ban configuration stays inside submenu 4 without confirmation ID or rollback'
-printf '6\n12\n21\n0\n' | run menu > "$work/menu-removed"
+printf '7\n12\n21\n0\n' | run menu > "$work/menu-removed"
 [[ $(grep -c '选项无效' "$work/menu-removed") == 3 ]]
 printf '5\n1\n0\n0\n' | run menu > "$work/menu-status"
 grep -q '无需二次确认' "$work/menu-status"
@@ -101,6 +104,73 @@ for option in --apply --dry-run '--port 2222' '--backend ufw' '--scope all'; do
  reject ssh-status $option
 done
 ok 'Dashboard handles firewall conflict cleanly; SSH status stays read-only and rejects mutation flags'
+reset_fixture ufw
+printf '2\n4\n0\n0\n' | run menu > "$work/empty-delete"
+grep -q '暂无本工具管理的普通端口' "$work/empty-delete"
+printf '2\n2\n80,443,80,443/tcp,51820/udp,30000-30010/udp\ny\n0\n0\n' | run menu > "$work/batch-add"
+grep -q '以上 4 项端口变更' "$work/batch-add"
+run ports > "$work/batch-ports"
+grep -qx 'owned tcp 80' "$work/batch-ports"
+grep -qx 'owned tcp 443' "$work/batch-ports"
+grep -qx 'owned udp 51820' "$work/batch-ports"
+grep -qx 'owned udp 30000-30010' "$work/batch-ports"
+printf '1\n6\ny\nN\n0\n0\n' | run menu > "$work/clear-guard"
+grep -q '请输入 CLEAR' "$work/clear-guard"
+grep -q '已取消' "$work/clear-guard"
+printf '6\n0\n0\n' | run menu > "$work/wizard-ro"
+grep -q '新机加固向导' "$work/wizard-ro"
+run plan backups-prune --keep 1 > "$work/prune-plan"
+grep -q 'remove=3' "$work/prune-plan"
+(exec 9> "$GUARD_TEST_ROOT/var/lib/server-guard/lock"; flock -n 9
+ reject apply backups-prune --keep 1 --apply
+ grep -q 'holds the lock' "$work/reject.log")
+[[ $(find "$GUARD_TEST_ROOT/var/lib/server-guard/transactions" -mindepth 1 -maxdepth 1 -type d | wc -l) == 4 ]]
+run apply backups-prune --keep 1 --apply > "$work/prune-apply"
+grep -q '已清理旧备份：3' "$work/prune-apply"
+[[ $(find "$GUARD_TEST_ROOT/var/lib/server-guard/transactions" -mindepth 1 -maxdepth 1 -type d | wc -l) == 1 ]]
+mkdir -p "$GUARD_TEST_ROOT/opt/vg/lib/vpsmanager/server-guard" "$GUARD_TEST_ROOT/opt/vg/bin"
+printf 'vpsmanager-server-guard-v1\n' > "$GUARD_TEST_ROOT/opt/vg/lib/vpsmanager/server-guard/.vpsmanager-guard"
+touch "$GUARD_TEST_ROOT/opt/vg/lib/vpsmanager/server-guard/server-guard.sh"
+printf '#!/bin/bash\n# vpsmanager-server-guard-launcher-v1\n' > "$GUARD_TEST_ROOT/opt/vg/bin/vps-guard"
+run plan uninstall --prefix /opt/vg > "$work/uninstall-plan"
+[[ -f $GUARD_TEST_ROOT/opt/vg/bin/vps-guard ]]
+run apply uninstall --prefix /opt/vg --apply > "$work/uninstall-apply"
+[[ ! -e $GUARD_TEST_ROOT/opt/vg/bin/vps-guard && ! -e $GUARD_TEST_ROOT/opt/vg/lib/vpsmanager/server-guard ]]
+reset_fixture ufw
+printf 'LISTEN 0 128 0.0.0.0:3306 0.0.0.0:* users:(("mysqld",pid=60,fd=5))\n' > "$GUARD_TEST_ROOT/fixture/exposed-tcp"
+printf 'UNCONN 0 0 0.0.0.0:51820 0.0.0.0:* users:(("wg",pid=61,fd=6))\n' > "$GUARD_TEST_ROOT/fixture/exposed-udp"
+mkdir -p "$GUARD_TEST_ROOT/proc/sys/net/ipv4/conf/all" "$GUARD_TEST_ROOT/etc/apt/apt.conf.d"
+echo 1 > "$GUARD_TEST_ROOT/proc/sys/net/ipv4/tcp_syncookies"
+echo bbr > "$GUARD_TEST_ROOT/proc/sys/net/ipv4/tcp_congestion_control"
+echo 0 > "$GUARD_TEST_ROOT/proc/sys/net/ipv4/conf/all/accept_redirects"
+printf 'APT::Periodic::Unattended-Upgrade "1";\n' > "$GUARD_TEST_ROOT/etc/apt/apt.conf.d/20auto-upgrades"
+(unset SSH_CONNECTION; run audit) > "$work/audit-cli"
+grep -q '\[WARN\] tcp.*3306' "$work/audit-cli"
+grep -q 'udp.*51820' "$work/audit-cli"
+grep -q 'tcp_congestion_control = bbr' "$work/audit-cli"
+grep -q '自动安全更新：已启用' "$work/audit-cli"
+reject audit --apply
+printf '5\n4\n0\n0\n' | run menu > "$work/audit-menu"
+grep -q '公网监听端口与基础安全体检' "$work/audit-menu"
+[[ ! -e $GUARD_TEST_ROOT/var/lib/server-guard ]]
+echo 0 > "$GUARD_TEST_ROOT/fixture/ufw-active"
+printf '6\n0\n0\n' | run menu > "$work/wizard-inactive"
+grep -q '启动防火墙（已安装但未启用）' "$work/wizard-inactive"
+reset_fixture nftables
+run apply firewall-clear --scope all --apply >/dev/null
+printf '0\n' | run menu > "$work/dashboard-permissive"
+grep -q '已启用｜默认放行' "$work/dashboard-permissive"
+ok 'Batch dedup, ranges, CLEAR guard, audit, permissive dashboard, inactive wizard, backups-prune and uninstall work safely'
+reset_fixture
+run apply firewall-allow --port 8443 --apply >/dev/null
+printf '2\n3\n8443\n8543/udp\n0\n0\n' | run menu > "$work/edit-protocol"
+grep -q '修改端口不支持同时切换协议' "$work/edit-protocol"
+run ports > "$work/edit-protocol-ports"
+grep -qx 'owned tcp 8443' "$work/edit-protocol-ports"
+! grep -q '8543' "$work/edit-protocol-ports"
+printf '4\n3\n5\n18446744073709551617s\n1h\n0\n0\n' | run menu > "$work/overflow-duration" 2>&1
+grep -q '封禁参数须为范围内的整数' "$work/overflow-duration"
+ok 'Port editing refuses a changed protocol and duration input cannot overflow into an accepted value'
 reset_fixture
 printf '[server-guard-sshd]\nenabled = true\n' > "$GUARD_TEST_ROOT/etc/fail2ban/jail.d/server-guard.local"
 touch "$GUARD_TEST_ROOT/fixture/sshd-T"

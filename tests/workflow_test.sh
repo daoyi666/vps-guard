@@ -67,8 +67,9 @@ ok 'nftables lifecycle restores the independent Fail2ban table after service-lev
 touch "$GUARD_TEST_ROOT/fixture/lifecycle-fail-after-stop"
 reject apply firewall-disable --apply
 [[ -f $GUARD_TEST_ROOT/fixture/foreign-nft && $saved_bans == "$(sha256sum "$GUARD_TEST_ROOT/fixture/f2b-nft")" ]]
-[[ $(cat "$(backup_dir)/result") == failed ]]
-ok 'nftables failure after service stop still restores independent bans and reports failure'
+grep -q ' failed - firewall-disable$' "$GUARD_TEST_ROOT/var/lib/server-guard/audit.log"
+[[ ! -f $GUARD_TEST_ROOT/var/lib/server-guard/latest && ! -e $GUARD_TEST_ROOT/var/lib/server-guard/.runtime-op ]]
+ok 'nftables failure after service stop still restores independent bans and logs runtime failure without creating backups'
 reset_fixture firewalld
 echo 2222 > "$GUARD_TEST_ROOT/fixture/require-reload-port"
 touch "$GUARD_TEST_ROOT/fixture/fail2ban-partof"
@@ -90,7 +91,8 @@ run apply firewall-start --apply >/dev/null
 ok 'firewalld default reject/NAT settings work and PartOf-stopped Fail2ban is restarted'
 touch "$GUARD_TEST_ROOT/fixture/lifecycle-fail-after-stop"
 reject apply firewall-disable --apply
-[[ $(cat "$GUARD_TEST_ROOT/fixture/services/fail2ban.active") == 1 && $(cat "$(backup_dir)/result") == failed ]]
+[[ $(cat "$GUARD_TEST_ROOT/fixture/services/fail2ban.active") == 1 ]]
+grep -q ' failed - firewall-disable$' "$GUARD_TEST_ROOT/var/lib/server-guard/audit.log"
 ok 'firewalld partial stop failure restores the previously active Fail2ban service'
 for unsupported in no-ban-database firewalld-ban-action; do
  reset_fixture firewalld
@@ -114,9 +116,10 @@ for backend in ufw firewalld iptables nftables; do
  run apply firewall-restart --apply >/dev/null
  run ports > "$work/reloaded-ports"
  grep -qx 'owned tcp 8443' "$work/reloaded-ports"
- [[ $(cat "$(backup_dir)/result") == applied ]]
+ [[ $(find "$GUARD_TEST_ROOT/var/lib/server-guard/transactions" -mindepth 1 -maxdepth 1 -type d | wc -l) == 1 ]]
+ grep -q ' applied - firewall-restart$' "$GUARD_TEST_ROOT/var/lib/server-guard/audit.log"
  no_recovery
- ok "$backend stop retains saved ports; start/reload restores them after preparing SSH protection"
+ ok "$backend stop retains saved ports; start/reload restores them without creating extra backups"
 done
 reset_fixture ufw
 run apply firewall-allow --port 8443 --apply >/dev/null

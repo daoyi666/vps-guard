@@ -108,4 +108,31 @@ rm "$GUARD_TEST_ROOT/fixture/missing-restorecon"
 run apply ssh-key-import --user root --key-file "$keyfile" --apply >/dev/null
 grep -q 'KEY_CONTEXT_RESTORED' "$GUARD_TEST_ROOT/fixture/log"
 ok 'Key listing handles Match while imports require unambiguous paths and SELinux labeling dependencies'
+reset_key_fixture
+run apply ssh-key-import --user root --key-file "$keyfile" --apply >/dev/null
+run plan ssh-key-delete --user root --key-line 1 > "$work/key-del-active-warn"
+grep -q '高危警告' "$work/key-del-active-warn"
+run plan ssh-key-delete --user root --key-line 2 > "$work/key-del-plan"
+digest=$(awk -F= '$1=="key-source-sha256" {print $2}' "$work/key-del-plan")
+reject apply ssh-key-delete --user root --key-line 2 --key-sha256 "$(printf '%064d' 0)" --apply
+run apply ssh-key-delete --user root --key-line 2 --key-sha256 "$digest" --apply > "$work/key-del-apply"
+grep -q '已删除公钥行：2' "$work/key-del-apply"
+[[ $(ssh-keygen -lf "$target" | wc -l) == 1 ]]
+sed -i 's/^PasswordAuthentication yes$/PasswordAuthentication no/' "$GUARD_TEST_ROOT/etc/ssh/sshd_config"
+reject apply ssh-key-delete --user root --key-line 1 --apply
+[[ $(ssh-keygen -lf "$target" | wc -l) == 1 ]]
+run apply ssh-key-import --user root --key-file "$keyfile" --apply >/dev/null
+printf '3\n2\nroot\n5\n2\ny\n6\nalice\n0\n0\n0\n' | run menu > "$work/key-del-menu"
+grep -q '已删除公钥行：2' "$work/key-del-menu"
+ok 'Public key deletion validates digest, prevents deleting the last key in key-only mode, and supports menu delete/account switch'
+reset_key_fixture
+before=$(sha256sum "$target")
+sed -i 's/^PermitRootLogin yes$/PermitRootLogin prohibit-password/' "$GUARD_TEST_ROOT/etc/ssh/sshd_config"
+reject apply ssh-key-delete --user root --key-line 1 --apply
+[[ $before == "$(sha256sum "$target")" && ! -e $GUARD_TEST_ROOT/var/lib/server-guard ]]
+sed -i 's/^PermitRootLogin prohibit-password$/PermitRootLogin yes/' "$GUARD_TEST_ROOT/etc/ssh/sshd_config"
+printf '\nAuthenticationMethods publickey,password\n' >> "$GUARD_TEST_ROOT/etc/ssh/sshd_config"
+reject apply ssh-key-delete --user root --key-line 1 --apply
+[[ $before == "$(sha256sum "$target")" && ! -e $GUARD_TEST_ROOT/var/lib/server-guard ]]
+ok 'Last-key deletion is rejected for root password restrictions and authentication chains requiring a key'
 export GUARD_TEST_ADAPTER=$HERE/adapter.sh

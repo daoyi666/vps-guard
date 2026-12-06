@@ -388,8 +388,21 @@ backend_snapshot() {
    done;;
  esac
 }
+proto_list() {
+ case ${PROTO:-tcp} in
+  tcp) printf 'tcp\n';;
+  udp) printf 'udp\n';;
+  both) printf 'tcp\nudp\n';;
+ esac
+}
+proto_includes_tcp() { [[ ${PROTO:-tcp} == tcp || ${PROTO:-tcp} == both ]]; }
+proto_includes_udp() { [[ ${PROTO:-tcp} == udp || ${PROTO:-tcp} == both ]]; }
 iptables_build() {
- local input=$1 output=$2 mode=$3 p
+ local input=$1 output=$2 mode=$3 p tcp_remove='' udp_remove=''
+ if [[ $ACTION == firewall-edit || $ACTION == firewall-delete ]]; then
+  ! proto_includes_tcp || tcp_remove=$PORT
+  ! proto_includes_udp || udp_remove=$PORT
+ fi
  # Remove only our reserved chains. Existing unrelated rules/counters survive.
  awk -v clear="$mode" '
   /^:SG_INPUT / || /^:SG_REPLY / || /^-A SG_INPUT / || /^-A SG_REPLY / || /^-A (INPUT|ufw6?-before-input) -j SG_INPUT$/ || /^-A (OUTPUT|ufw6?-before-output) -j SG_REPLY$/ {next}
@@ -399,16 +412,22 @@ iptables_build() {
  ' "$input" > "$output.clean"
  {
   printf ':SG_INPUT - [0:0]\n:SG_REPLY - [0:0]\n-A OUTPUT -j SG_REPLY\n-A SG_INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT\n-A SG_REPLY -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT\n'
-  for p in "${PORTS[@]}"; do printf -- '-A SG_INPUT -p tcp --dport %s -j ACCEPT\n' "$p"; done
+  {
+   printf '%s\n' "${PORTS[@]}"
+   if ((${#TCP_RANGES[@]})); then printf '%s\n' "${TCP_RANGES[@]}"; fi
+   if [[ $ACTION != firewall-clear && $ACTION != firewall-disable && $mode != all ]]; then
+    iptables_owned_ports tcp < "$input"
+   fi
+  } | awk -v remove="$tcp_remove" 'NF && $1!=remove' | LC_ALL=C sort -u | while read -r p; do
+   printf -- '-A SG_INPUT -p tcp --dport %s -j ACCEPT\n' "${p/-/:}"
+  done
   if [[ $ACTION != firewall-clear && $ACTION != firewall-disable && $mode != all ]]; then
-   local existing remove=''
-   [[ $ACTION != firewall-edit && $ACTION != firewall-delete ]] || remove=$PORT
-   while read -r existing; do
-    [[ -n $existing && $existing != "$remove" ]] || continue
-    # iptables-save adds '-m tcp'; parse both canonical spellings so unrelated
-    # tool ports survive subsequent changes and runtime ownership stays visible.
-    printf -- '-A SG_INPUT -p tcp --dport %s -j ACCEPT\n' "$existing"
-   done < <(iptables_owned_ports < "$input")
+   {
+    if ((${#UDP_PORTS[@]})); then printf '%s\n' "${UDP_PORTS[@]}"; fi
+    iptables_owned_ports udp < "$input"
+   } | awk -v remove="$udp_remove" 'NF && $1!=remove' | LC_ALL=C sort -u | while read -r p; do
+    printf -- '-A SG_INPUT -p udp --dport %s -j ACCEPT\n' "${p/-/:}"
+   done
   fi
   printf -- '-A SG_INPUT -j RETURN\n-A SG_REPLY -j RETURN\n'
  } > "$output.owned"
@@ -506,16 +525,34 @@ persist_iptables() {
  fi
 }
 nft_build() {
- local input=$1 output=$2 mode=$3 ports
- ports=$({ printf '%s\n' "${PORTS[@]}"; if [[ $mode != all && $ACTION != firewall-clear && $ACTION != firewall-disable ]]; then nft_owned_ports < "$input"; fi; } | awk -v remove="$([[ $ACTION == firewall-edit || $ACTION == firewall-delete ]] && echo "$PORT")" 'NF && $1!=remove' | sort -nu | paste -sd,)
+ local input=$1 output=$2 mode=$3 ports tcp_ranges='' udp_singles='' udp_ranges='' tcp_remove='' udp_remove=''
+ if [[ $ACTION == firewall-edit || $ACTION == firewall-delete ]]; then
+  ! proto_includes_tcp || tcp_remove=$PORT
+  ! proto_includes_udp || udp_remove=$PORT
+ fi
+ local tcp_all udp_all=''
+ tcp_all=$({ printf '%s\n' "${PORTS[@]}"; if ((${#TCP_RANGES[@]})); then printf '%s\n' "${TCP_RANGES[@]}"; fi; if [[ $mode != all && $ACTION != firewall-clear && $ACTION != firewall-disable ]]; then nft_owned_ports tcp < "$input"; fi; } | awk -v remove="$tcp_remove" 'NF && $1!=remove' | LC_ALL=C sort -u)
+ ports=$(awk '!/\-/' <<< "$tcp_all" | sort -nu | paste -sd,)
+ tcp_ranges=$(awk '/\-/' <<< "$tcp_all" | paste -sd,)
+ if [[ $mode != all && $ACTION != firewall-clear && $ACTION != firewall-disable ]]; then
+  udp_all=$({ if ((${#UDP_PORTS[@]})); then printf '%s\n' "${UDP_PORTS[@]}"; fi; nft_owned_ports udp < "$input"; } | awk -v remove="$udp_remove" 'NF && $1!=remove' | LC_ALL=C sort -u)
+  udp_singles=$(awk '!/\-/' <<< "$udp_all" | sort -nu | paste -sd,)
+  udp_ranges=$(awk '/\-/' <<< "$udp_all" | paste -sd,)
+ fi
  if [[ $mode == all ]]; then
   printf 'table inet filter {\n chain input {\n type filter hook input priority filter; policy accept;\n }\n}\n' > "$output.base"
  else
   sed '/comment "server-guard"/d' "$input" > "$output.base"
  fi
- awk -v ports="$ports" '
+ awk -v ports="$ports" -v tcp_ranges="$tcp_ranges" -v udp_ports="$udp_singles" -v udp_ranges="$udp_ranges" '
   {print}
-  /type filter hook input / {print "  ct state established,related accept comment \"server-guard\""; print "  tcp dport { " ports " } accept comment \"server-guard\""}
+  /type filter hook input / {
+   print "  ct state established,related accept comment \"server-guard\""
+   print "  tcp dport { " ports " } accept comment \"server-guard\""
+   if (tcp_ranges != "") { n=split(tcp_ranges, r, ","); for(i=1;i<=n;i++) print "  tcp dport " r[i] " accept comment \"server-guard\"" }
+   if (udp_ports != "") print "  udp dport { " udp_ports " } accept comment \"server-guard\""
+   if (udp_ranges != "") { n=split(udp_ranges, r, ","); for(i=1;i<=n;i++) print "  udp dport " r[i] " accept comment \"server-guard\"" }
+  }
   /type filter hook output / {print "  ct state established,related accept comment \"server-guard\""}
  ' "$output.base" > "$output"
 }
@@ -571,13 +608,19 @@ backend_change() {
    fi;;
   firewalld)
    if [[ $ACTION == firewall-edit || $ACTION == firewall-delete ]]; then
-    local layer owned_zone owned_port; local -a layer_args
-    while read -r layer owned_zone owned_port; do
-     [[ $owned_port == "$PORT" ]] || continue
-     layer_args=(); [[ $layer == runtime ]] || layer_args+=(--permanent)
-     fw_query "${layer_args[@]}" --zone="$owned_zone" --remove-port="$owned_port/tcp" >/dev/null
+    local layer owned_zone owned_port owned_proto; local -a layer_args
+    : > "$TX/firewalld.owned.new"
+    while read -r layer owned_zone owned_port owned_proto; do
+     [[ -n $layer ]] || continue
+     owned_proto=${owned_proto:-tcp}
+     if [[ $owned_port == "$PORT" ]] && { [[ $owned_proto == tcp ]] && proto_includes_tcp || [[ $owned_proto == udp ]] && proto_includes_udp; }; then
+      layer_args=(); [[ $layer == runtime ]] || layer_args+=(--permanent)
+      fw_query "${layer_args[@]}" --zone="$owned_zone" --remove-port="$owned_port/$owned_proto" >/dev/null
+      continue
+     fi
+     if [[ $owned_proto == udp ]]; then printf '%s %s %s udp\n' "$layer" "$owned_zone" "$owned_port" >> "$TX/firewalld.owned.new"
+     else printf '%s %s %s\n' "$layer" "$owned_zone" "$owned_port" >> "$TX/firewalld.owned.new"; fi
     done < "$STATE/firewalld.owned"
-    awk -v p="$PORT" '$3!=p' "$STATE/firewalld.owned" > "$TX/firewalld.owned.new"
     cp "$TX/firewalld.owned.new" "$STATE/firewalld.owned"
    fi
    if [[ $mode == all ]]; then
@@ -602,16 +645,18 @@ backend_change() {
    else
     if [[ $ACTION == firewall-clear || $ACTION == firewall-disable ]]; then
      if [[ -f $STATE/firewalld.owned ]]; then
-      local layer owned_zone owned_port; local -a layer_args
+      local layer owned_zone owned_port owned_proto; local -a layer_args
       : > "$TX/firewalld.retained"
-      while read -r layer owned_zone owned_port; do
-       [[ $layer =~ ^(runtime|permanent)$ && $owned_zone =~ ^[A-Za-z0-9_-]+$ ]] && port_valid "$owned_port" || die 'invalid owned firewall registry'
-       if protected_port "$owned_port"; then
+      while read -r layer owned_zone owned_port owned_proto; do
+       [[ -n $layer ]] || continue
+       owned_proto=${owned_proto:-tcp}
+       [[ $layer =~ ^(runtime|permanent)$ && $owned_zone =~ ^[A-Za-z0-9_-]+$ && ($owned_proto == tcp || $owned_proto == udp) ]] && port_spec_valid "$owned_port" || die 'invalid owned firewall registry'
+       if [[ $owned_proto == tcp ]] && protected_port "$owned_port"; then
         printf '%s %s %s\n' "$layer" "$owned_zone" "$owned_port" >> "$TX/firewalld.retained"
         continue
        fi
        layer_args=(); [[ $layer == runtime ]] || layer_args+=(--permanent)
-       fw_query "${layer_args[@]}" --zone="$owned_zone" --remove-port="$owned_port/tcp" >/dev/null
+       fw_query "${layer_args[@]}" --zone="$owned_zone" --remove-port="$owned_port/$owned_proto" >/dev/null
       done < "$STATE/firewalld.owned"
       cp "$TX/firewalld.retained" "$STATE/firewalld.owned"
      fi
@@ -619,7 +664,7 @@ backend_change() {
     # Add to EVERY zone, not only default: source/interface zones may differ.
     # No rich/direct/custom policy path survived preflight.
     for zone in $FW_ZONES; do
-     for p in "${PORTS[@]}"; do
+     for p in "${PORTS[@]}" "${TCP_RANGES[@]}"; do
       for layer in runtime permanent; do
        local -a layer_args=(); [[ $layer == runtime ]] || layer_args+=(--permanent)
        value=$(fw_query "${layer_args[@]}" --zone="$zone" --list-ports)
@@ -629,6 +674,18 @@ backend_change() {
        fi
       done
      done
+     if [[ $ACTION != firewall-clear && $ACTION != firewall-disable ]] && ((${#UDP_PORTS[@]})); then
+      for p in "${UDP_PORTS[@]}"; do
+       for layer in runtime permanent; do
+        local -a layer_args=(); [[ $layer == runtime ]] || layer_args+=(--permanent)
+        value=$(fw_query "${layer_args[@]}" --zone="$zone" --list-ports)
+        if [[ " $value " != *" $p/udp "* ]]; then
+         fw_query "${layer_args[@]}" --zone="$zone" --add-port="$p/udp" >/dev/null
+         printf '%s %s %s udp\n' "$layer" "$zone" "$p" >> "$STATE/firewalld.owned"
+        fi
+       done
+      done
+     fi
     done
    fi;;
  esac
@@ -769,64 +826,102 @@ firewall_service_change() (
  printf '%s\n' "$BACKEND" > "$STATE/firewall.backend"
 )
 protected_port() { local p; for p in "${PROTECTED_PORTS[@]}"; do [[ $p != "$1" ]] || return 0; done; return 1; }
+fw_owned_key() {
+ local layer=$1 zone=$2 p=$3 proto=${4:-tcp}
+ if [[ $proto == udp ]]; then printf '%s %s %s udp' "$layer" "$zone" "$p"
+ else printf '%s %s %s' "$layer" "$zone" "$p"; fi
+}
+fw_owned_validate() {
+ [[ ! -f $STATE/firewalld.owned ]] || awk '
+  (NF!=3 && !(NF==4 && $4=="udp")) || $1!~/^(runtime|permanent)$/ || $2!~/^[A-Za-z0-9_-]+$/ {exit 1}
+  {
+   if ($3 ~ /^[1-9][0-9]*$/) { if ($3+0 > 65535) exit 1 }
+   else if ($3 ~ /^[1-9][0-9]*-[1-9][0-9]*$/) { split($3, r, "-"); if (r[1]+0 >= r[2]+0 || r[2]+0 > 65535) exit 1 }
+   else exit 1
+  }
+ ' "$STATE/firewalld.owned"
+}
 fw_port_unowned_or_inconsistent() {
- local p=$1 zone layer current; local -a args=()
- [[ -f $STATE/firewalld.owned ]] && backend_owned_ports >/dev/null || [[ ! -f $STATE/firewalld.owned ]] || return 0
+ local p=$1 proto=${2:-tcp} zone layer current key; local -a args=()
+ fw_owned_validate || return 0
  for zone in $FW_ZONES; do
   for layer in runtime permanent; do
    args=(); [[ $layer == runtime ]] || args+=(--permanent)
    current=$(fw_query "${args[@]}" --zone="$zone" --list-ports) || return 0
-   if [[ " $current " == *" $p/tcp "* ]]; then
-    [[ -f $STATE/firewalld.owned ]] && grep -Fxq "$layer $zone $p" "$STATE/firewalld.owned" || return 0
-   elif [[ -f $STATE/firewalld.owned ]] && grep -Fxq "$layer $zone $p" "$STATE/firewalld.owned"; then return 0
+   key=$(fw_owned_key "$layer" "$zone" "$p" "$proto")
+   if [[ " $current " == *" $p/$proto "* ]]; then
+    [[ -f $STATE/firewalld.owned ]] && grep -Fxq "$key" "$STATE/firewalld.owned" || return 0
+   elif [[ -f $STATE/firewalld.owned ]] && grep -Fxq "$key" "$STATE/firewalld.owned"; then return 0
    fi
   done
  done
  return 1
 }
 iptables_owned_ports() {
- awk '
-  /^-A SG_INPUT -p tcp --dport [0-9]+ -j ACCEPT$/ {print $6}
-  /^-A SG_INPUT -p tcp -m tcp --dport [0-9]+ -j ACCEPT$/ {print $8}
- ' | sort -nu
+ local proto=${1:-tcp}
+ awk -v proto="$proto" '
+  $1=="-A" && $2=="SG_INPUT" && $3=="-p" && $4==proto {
+   val=""
+   if (NF==8 && $5=="--dport" && $6 ~ /^[0-9]+(:[0-9]+)?$/ && $7=="-j" && $8=="ACCEPT") val=$6
+   else if (NF==10 && $5=="-m" && $6==proto && $7=="--dport" && $8 ~ /^[0-9]+(:[0-9]+)?$/ && $9=="-j" && $10=="ACCEPT") val=$8
+   if (val != "") { gsub(/:/, "-", val); print val }
+  }
+ ' | LC_ALL=C sort -u
 }
 nft_owned_ports() {
- sed -n 's/^[[:space:]]*tcp dport { \([0-9, ]*\) } accept comment "server-guard"$/\1/p' | tr ', ' '\n' | sed '/^$/d' | sort -nu
+ local proto=${1:-tcp}
+ awk -v proto="$proto" '
+  /comment "server-guard"$/ {
+   line=$0; sub(/^[[:space:]]*/, "", line)
+   if (index(line, proto " dport { ") == 1) {
+    sub("^" proto " dport \\{ ", "", line)
+    sub(" \\} accept comment \"server-guard\"$", "", line)
+    n=split(line, a, /[ ,]+/)
+    for(i=1;i<=n;i++) if (a[i] != "") print a[i]
+   } else if (index(line, proto " dport ") == 1) {
+    sub("^" proto " dport ", "", line)
+    if (sub(" accept comment \"server-guard\"$", "", line) && line ~ /^[0-9]+-[0-9]+$/) print line
+   }
+  }
+ ' | LC_ALL=C sort -u
 }
 backend_owned_ports() {
+ local proto=${1:-tcp}
  case $BACKEND in
-  iptables|ufw) iptables_owned_ports <<< "$IPT4";;
-  nftables) nft_owned_ports <<< "$NFT_TEXT";;
+  iptables|ufw) iptables_owned_ports "$proto" <<< "$IPT4";;
+  nftables) nft_owned_ports "$proto" <<< "$NFT_TEXT";;
   firewalld)
    if [[ -f $STATE/firewalld.owned ]]; then
-    awk 'NF!=3 || $1!~/^(runtime|permanent)$/ || $2!~/^[A-Za-z0-9_-]+$/ || $3!~/^[1-9][0-9]*$/ || $3>65535 {exit 1} {print $3}' "$STATE/firewalld.owned" | sort -nu
+    fw_owned_validate || return 1
+    awk -v proto="$proto" '(NF==3 && proto=="tcp") || (NF==4 && $4==proto) {print $3}' "$STATE/firewalld.owned" | LC_ALL=C sort -u
    fi;;
  esac
 }
 backend_port_owned() {
- local p=$1 file layer zone current
+ local p=$1 proto=${2:-tcp} file layer zone current key
  case $BACKEND in
   iptables|ufw)
-   iptables_owned_ports <<< "$IPT4" | grep -qx "$p" || return 1
-   iptables_owned_ports <<< "$IPT6" | grep -qx "$p" || return 1
+   iptables_owned_ports "$proto" <<< "$IPT4" | grep -qx "$p" || return 1
+   iptables_owned_ports "$proto" <<< "$IPT6" | grep -qx "$p" || return 1
    if [[ $BACKEND == ufw ]]; then
-    for file in etc/ufw/before.rules etc/ufw/before6.rules; do iptables_owned_ports < "$ROOT/$file" | grep -qx "$p" || return 1; done
+    for file in etc/ufw/before.rules etc/ufw/before6.rules; do iptables_owned_ports "$proto" < "$ROOT/$file" | grep -qx "$p" || return 1; done
    else
     if [[ $FAMILY == debian ]]; then local files=(etc/iptables/rules.v4 etc/iptables/rules.v6); else local files=(etc/sysconfig/iptables etc/sysconfig/ip6tables); fi
-    for file in "${files[@]}"; do [[ -f $ROOT/$file ]] && iptables_owned_ports < "$ROOT/$file" | grep -qx "$p" || return 1; done
+    for file in "${files[@]}"; do [[ -f $ROOT/$file ]] && iptables_owned_ports "$proto" < "$ROOT/$file" | grep -qx "$p" || return 1; done
    fi;;
   nftables)
-   nft_owned_ports <<< "$NFT_TEXT" | grep -qx "$p" || return 1
-   [[ -f $ROOT/etc/nftables.conf ]] && nft_owned_ports < "$ROOT/etc/nftables.conf" | grep -qx "$p" || return 1;;
+   nft_owned_ports "$proto" <<< "$NFT_TEXT" | grep -qx "$p" || return 1
+   [[ -f $ROOT/etc/nftables.conf ]] && nft_owned_ports "$proto" < "$ROOT/etc/nftables.conf" | grep -qx "$p" || return 1;;
   firewalld)
    [[ -f $STATE/firewalld.owned ]] || return 1
-   backend_owned_ports >/dev/null || return 1
+   fw_owned_validate || return 1
    for zone in $FW_ZONES; do
     for layer in runtime permanent; do
-     grep -Fxq "$layer $zone $p" "$STATE/firewalld.owned" || return 1
+     key=$(fw_owned_key "$layer" "$zone" "$p" "$proto")
+     grep -Fxq "$key" "$STATE/firewalld.owned" || return 1
      local -a args=(); [[ $layer == runtime ]] || args+=(--permanent)
      current=$(fw_query "${args[@]}" --zone="$zone" --list-ports) || return
-     [[ " $current " == *" $p/tcp "* ]] || return 1
+     [[ " $current " == *" $p/$proto "* ]] || return 1
     done
    done;;
  esac

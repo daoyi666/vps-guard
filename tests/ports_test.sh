@@ -133,3 +133,50 @@ for backend in ufw iptables; do
  done
  ok "$backend add/edit/delete keeps existing dual-stack Fail2ban jumps ahead of managed SSH allows"
 done
+for backend in iptables nftables ufw firewalld; do
+ reset_fixture "$backend"
+ run apply firewall-allow --port 51820 --proto udp --apply >/dev/null
+ run apply firewall-allow --port 443 --proto both --apply >/dev/null
+ run ports > "$work/udp-ports-$backend"
+ grep -qx 'owned udp 51820' "$work/udp-ports-$backend"
+ grep -qx 'owned tcp 443' "$work/udp-ports-$backend"
+ grep -qx 'owned udp 443' "$work/udp-ports-$backend"
+ run apply firewall-edit --port 51820 --to-port 51821 --proto udp --apply >/dev/null
+ run apply firewall-delete --port 51821 --proto udp --apply >/dev/null
+ run ports > "$work/udp-after-$backend"
+ ! grep -Eq '^owned udp (51820|51821)$' "$work/udp-after-$backend"
+ grep -qx 'owned udp 443' "$work/udp-after-$backend"
+ run apply firewall-clear --apply >/dev/null
+ run ports > "$work/udp-cleared-$backend"
+ ! grep -q '^owned ' "$work/udp-cleared-$backend"
+ grep -qx 'protected-ssh tcp 2222' "$work/udp-cleared-$backend"
+ ok "$backend supports UDP and dual-protocol allow/edit/delete/clear while protecting SSH"
+done
+reject plan firewall-allow --port 51820 --proto icmp
+reject plan ssh-port --port 2299 --proto udp
+reject plan ssh-port --port 30000-30010
+reject plan firewall-allow --port 30010-30000 --proto udp
+reject plan firewall-allow --port 30000-30000 --proto udp
+ok 'Invalid and misplaced --proto and port-range options are rejected'
+for backend in iptables nftables ufw firewalld; do
+ reset_fixture "$backend"
+ run apply firewall-allow --port 30000-30010 --proto udp --apply >/dev/null
+ run apply firewall-allow --port 31000-31010 --proto tcp --apply >/dev/null
+ run apply firewall-allow --port 32000-32010 --proto both --apply >/dev/null
+ run ports > "$work/range-ports-$backend"
+ grep -qx 'owned udp 30000-30010' "$work/range-ports-$backend"
+ grep -qx 'owned tcp 31000-31010' "$work/range-ports-$backend"
+ grep -qx 'owned tcp 32000-32010' "$work/range-ports-$backend"
+ grep -qx 'owned udp 32000-32010' "$work/range-ports-$backend"
+ run apply firewall-edit --port 30000-30010 --to-port 30020-30030 --proto udp --apply >/dev/null
+ run apply firewall-delete --port 30020-30030 --proto udp --apply >/dev/null
+ reject apply firewall-edit --port 31000-31010 --to-port 2220-2230 --proto tcp --apply
+ run ports > "$work/range-after-$backend"
+ ! grep -Eq '^owned udp (30000-30010|30020-30030)$' "$work/range-after-$backend"
+ grep -qx 'owned tcp 31000-31010' "$work/range-after-$backend"
+ run apply firewall-clear --apply >/dev/null
+ run ports > "$work/range-clear-$backend"
+ ! grep -q '^owned ' "$work/range-clear-$backend"
+ grep -qx 'protected-ssh tcp 2222' "$work/range-clear-$backend"
+ ok "$backend supports TCP/UDP/both port ranges across allow/edit/delete/clear and protects SSH"
+done

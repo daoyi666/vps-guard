@@ -172,4 +172,45 @@ grep -q 'SSH jail did not start' "$work/reject.log"
 [[ -f $GUARD_TEST_ROOT/etc/fail2ban/jail.d/server-guard.local && $(cat "$GUARD_TEST_ROOT/fixture/services/fail2ban.enabled") == 1 ]]
 no_recovery
 ok 'Jail readiness failure is reported and backed up without automatic rollback'
+reset_fixture
+run apply fail2ban-enable --apply >/dev/null
+run apply fail2ban-whitelist --ip 198.51.100.0/24 --apply >/dev/null
+run apply fail2ban-whitelist --ip 2001:db8::/32 --apply >/dev/null
+jail=$GUARD_TEST_ROOT/etc/fail2ban/jail.d/server-guard.local
+grep -q '198.51.100.0/24' "$jail"; grep -q '2001:db8::/32' "$jail"
+for bad_cidr in 198.51.100.0/0 198.51.100.0/33 198.51.100.0/08 2001:db8::/129; do
+ reject plan fail2ban-whitelist --ip "$bad_cidr"
+done
+reject plan fail2ban-whitelist-remove --ip 127.0.0.1/8
+reject plan fail2ban-whitelist-remove --ip 2001:db8::20
+run apply fail2ban-whitelist-remove --ip 198.51.100.0/24 --apply >/dev/null
+! grep -q '198.51.100.0/24' "$jail"
+grep -q '2001:db8::/32' "$jail"
+printf '4\n3\n4\n10m\n2h\ny\n9\ny\n1.5\n7d\ny\n6\n1\ny\n10\n1\ny\n0\n0\n' | run menu > "$work/f2b-ux-menu"
+grep -qx 'maxretry = 4' "$jail"
+grep -qx 'findtime = 600' "$jail"
+grep -qx 'bantime = 7200' "$jail"
+grep -qx 'bantime.increment = true' "$jail"
+grep -qx 'bantime.maxtime = 604800' "$jail"
+grep -q 'fail2ban-client <set> <server-guard-sshd> <unbanip> <198.51.100.7>' "$GUARD_TEST_ROOT/fixture/log"
+! grep -q '2001:db8::/32' "$jail"
+ok 'CIDR whitelist add/remove, friendly menu durations, y/n increment toggle, and numbered unban/whitelist removal work'
+reject plan fail2ban-whitelist --ip all
+: > "$GUARD_TEST_ROOT/fixture/log"
+run apply fail2ban-unban --ip all --apply > "$work/unban-all"
+grep -q '已从本工具防护全部解封 IP 数：1' "$work/unban-all"
+grep -q 'fail2ban-client <set> <server-guard-sshd> <unbanip> <198.51.100.7>' "$GUARD_TEST_ROOT/fixture/log"
+! grep -q 'fail2ban-client <unban> <--all>' "$GUARD_TEST_ROOT/fixture/log"
+printf '4\n6\nall\ny\n0\n0\n' | run menu > "$work/unban-all-menu"
+grep -q '已从本工具防护全部解封' "$work/unban-all-menu"
+ok 'fail2ban-unban --ip all unbans all IPs in server-guard-sshd only (CLI and menu)'
+touch "$GUARD_TEST_ROOT/fixture/dual-stack-bans"
+: > "$GUARD_TEST_ROOT/fixture/log"
+run apply fail2ban-unban --ip all --apply > "$work/unban-dual"
+grep -q '已从本工具防护全部解封 IP 数：2' "$work/unban-dual"
+grep -q 'fail2ban-client <set> <server-guard-sshd> <unbanip> <2001:db8::7>' "$GUARD_TEST_ROOT/fixture/log"
+: > "$GUARD_TEST_ROOT/fixture/log"
+printf '4\n6\n2\ny\n0\n0\n' | run menu > "$work/unban-v6-number"
+grep -q 'fail2ban-client <set> <server-guard-sshd> <unbanip> <2001:db8::7>' "$GUARD_TEST_ROOT/fixture/log"
+ok 'Bulk and numbered unban preserve complete IPv6 addresses'
 export GUARD_TEST_ADAPTER=$original_adapter
