@@ -591,7 +591,7 @@ ssh_harden_preflight() {
  SSH_METADATA_FORMAT='%u:%g:%a'
  [[ $enforcement == Disabled ]] || SSH_METADATA_FORMAT+=':%C'
  ssh_service_preflight
- [[ -z $SSH_SOCKET ]] || die 'Use menu 9 to migrate socket activation first / 请先通过菜单9切换SSH socket激活模式'
+ [[ -z $SSH_SOCKET ]] || die 'Use SSH menu (3 -> 3) to migrate socket activation first / 请先在“SSH 与公钥管理”（3→3）切换SSH socket激活模式'
  SSH_SERVICE=''
  for service in ssh sshd; do
   if os systemctl is-active --quiet "$service"; then SSH_SERVICE=$service; break; fi
@@ -787,7 +787,7 @@ fail2ban_ready() {
 fail2ban_sync_ssh() {
  local file=$ROOT/etc/fail2ban/jail.d/server-guard.local
  if [[ ! -f $file ]]; then
-  say 'Tool Fail2ban jail is not configured; enable it from main menu 12. Check other SSH jails separately.' '尚未配置本工具Fail2ban防护；可用主菜单12启用，其他jail请自行检查端口。' warning
+  say 'Tool Fail2ban jail is not configured; enable it from Fail2ban menu (4 -> 2). Check other SSH jails separately.' '尚未配置本工具Fail2ban防护；可在“Fail2ban 防护”（4→2）启用，其他jail请自行检查端口。' warning
   return 0
  fi
  say 'Synchronizing Fail2ban SSH ports.' '正在同步Fail2ban SSH防护端口。'
@@ -800,14 +800,14 @@ fail2ban_sync_ssh() {
  else say 'Fail2ban port configuration saved; protection activation is unchanged.' 'Fail2ban端口已保存，保留原防护启停状态。' warning; fi
 }
 fail2ban_status() {
- if ! has fail2ban-client; then say 'Fail2ban: not installed. Use main menu 12 to install and enable protection.' 'Fail2ban：未安装，可在主菜单12安装并启用防护。' warning; return 0; fi
+ if ! has fail2ban-client; then say 'Fail2ban: not installed. Use Fail2ban menu (4 -> 2) to install and enable protection.' 'Fail2ban：未安装，可在“Fail2ban 防护”（4→2）安装并启用防护。' warning; return 0; fi
  if ! os systemctl is-active --quiet fail2ban; then say 'Fail2ban: service stopped.' 'Fail2ban：服务未运行。' warning; return 0; fi
  say 'Fail2ban: service active.' 'Fail2ban：服务运行中。' success
  if os fail2ban-client status server-guard-sshd; then
   say 'Tool SSH jail is running.' '本工具 jail 运行中。' success
   local key value
   for key in port maxretry findtime bantime bantime.increment bantime.factor bantime.maxtime ignoreip; do value=$(fail2ban_value "$key"); ui_printf info '%s = %s\n' "$key" "${value:-inherit}"; done
- else say 'This tool SSH jail is not running. Enable it from main menu 12.' '本工具SSH防护未运行，可在主菜单12启用。' warning; fi
+ else say 'This tool SSH jail is not running. Enable it from Fail2ban menu (4 -> 2).' '本工具SSH防护未运行，可在“Fail2ban 防护”（4→2）启用。' warning; fi
 }
 fail2ban_logs() {
  need journalctl systemd systemd
@@ -998,6 +998,13 @@ key_command() (
 )
 menu_invoke() { bash "$HERE/server-guard.sh" "$@" --lang "$LANGUAGE"; }
 menu_read() { IFS= read -r REPLY; }
+menu_pause() {
+ # Pause only on an interactive terminal so piped/scripted invocations do not block.
+ [[ -t 0 && -t 1 ]] || return 0
+ if [[ $LANGUAGE == en ]]; then ui_printf muted '\nPress Enter to continue... '
+ else ui_printf muted '\n按回车键继续... '; fi
+ menu_read || true
+}
 menu_confirm() {
  while :; do
   if [[ $LANGUAGE == en ]]; then ui_printf warning '%s [y/N] (default: No): ' "$1"; else ui_printf warning '%s [y/N]（默认否）：' "$2"; fi
@@ -1033,12 +1040,21 @@ menu_ports() {
 }
 menu_change() {
  local -a args=("$@")
- menu_invoke plan "${args[@]}" || return 1
+ if ! menu_invoke plan "${args[@]}"; then
+  say 'Action failed.' '操作失败。' error
+  menu_pause
+  return 1
+ fi
  if ! menu_confirm 'Apply these changes?' '是否执行以上变更？'; then
   say 'Cancelled.' '已取消。' muted
   return 0
  fi
- menu_invoke apply "${args[@]}" --apply
+ if ! menu_invoke apply "${args[@]}" --apply; then
+  say 'Action failed.' '操作失败。' error
+  menu_pause
+  return 1
+ fi
+ menu_pause
 }
 menu_fail2ban_policy() {
  local retries window duration
@@ -1081,25 +1097,108 @@ menu_public_keys() {
  say 'Target account (blank uses root):' '目标账户（回车采用root）：' prompt
  menu_read || return 0; account=${REPLY:-root}
  while :; do
-  say 'Public keys: 1 Fingerprints  2 File  3 HTTPS URL  4 GitHub  0 Back' '公钥管理：1 查看指纹  2 文件导入  3 HTTPS链接导入  4 GitHub导入  0 返回' title
+  if [[ $LANGUAGE == en ]]; then
+   ui_printf title '\n=== Public key management (%s) ===\n' "$account"
+   ui_printf info ' 1 View fingerprints\n'
+   ui_printf success ' 2 Import from local file\n 3 Import from HTTPS URL\n 4 Import from GitHub user\n'
+   ui_printf muted ' 0 Back\n'; ui_printf prompt 'Choose: '
+  else
+   ui_printf title '\n=== 公钥管理（%s）===\n' "$account"
+   ui_printf info ' 1 查看公钥指纹\n'
+   ui_printf success ' 2 从本地文件导入\n 3 从 HTTPS 链接导入\n 4 从 GitHub 用户导入\n'
+   ui_printf muted ' 0 返回上级\n'; ui_printf prompt '请选择：'
+  fi
   menu_read || return 0; choice=$REPLY
   case $choice in
    0) return;;
-   1) menu_invoke ssh-keys --user "$account" || say 'Lookup failed.' '查询失败。' error; continue;;
-   2|3|4) :;;
+   1) menu_invoke ssh-keys --user "$account" || say 'Lookup failed.' '查询失败。' error; menu_pause; continue;;
+   2) option=--key-file; say 'Local public key file path (blank cancels):' '本地公钥文件路径（留空取消）：' prompt;;
+   3) option=--key-url; say 'HTTPS public key URL (blank cancels):' 'HTTPS 公钥链接（留空取消）：' prompt;;
+   4) option=--github; say 'GitHub username (blank cancels):' 'GitHub 用户名（留空取消）：' prompt;;
    *) say 'Unknown choice.' '选项无效。' warning; continue;;
   esac
-  say 'Public key file / HTTPS URL / GitHub username (blank cancels):' '公钥文件路径／HTTPS链接／GitHub用户名（留空取消）：' prompt
   menu_read || return 0; value=$REPLY
   [[ -n $value ]] || continue
-  case $choice in 2) option=--key-file;; 3) option=--key-url;; 4) option=--github;; esac
   if output=$(menu_invoke plan ssh-key-import --user "$account" "$option" "$value"); then
    printf '%s\n' "$output"
    digest=$(awk -F= '$1=="key-source-sha256" {print $2}' <<< "$output")
    if menu_confirm 'Append these public keys?' '是否追加这些公钥？'; then
     menu_invoke apply ssh-key-import --user "$account" "$option" "$value" --key-sha256 "$digest" --apply || say 'Import failed.' '导入失败。' error
+    menu_pause
    else say 'Cancelled.' '已取消。' muted; fi
+  else
+   say 'Import preview failed.' '导入预览失败。' error
+   menu_pause
   fi
+ done
+}
+menu_firewall() {
+ local choice
+ while :; do
+  if [[ $LANGUAGE == en ]]; then
+   ui_printf title '\n=== Firewall management ===\n'
+   ui_printf success ' 1 Install and enable firewall\n 2 Start firewall (load saved rules)\n 3 Restart/reload firewall\n'
+   ui_printf warning ' 4 Stop firewall (keep saved rules)\n'
+   ui_printf error ' 5 Clear tool-owned ports (keep SSH)\n 6 Clear all supported rules\n'
+   ui_printf muted ' 0 Back to main menu\n'; ui_printf prompt 'Choose: '
+  else
+   ui_printf title '\n=== 防火墙管理 ===\n'
+   ui_printf success ' 1 安装并启用防火墙\n 2 启动防火墙（加载已保存规则）\n 3 重启/重载防火墙\n'
+   ui_printf warning ' 4 关闭防火墙（保留已保存规则）\n'
+   ui_printf error ' 5 清空本工具端口（保留 SSH）\n 6 清空全部受支持规则\n'
+   ui_printf muted ' 0 返回主菜单\n'; ui_printf prompt '请选择：'
+  fi
+  menu_read || return 0; choice=$REPLY
+  case $choice in
+   0) return 0;;
+   1) menu_change firewall-setup || true;;
+   2) menu_change firewall-start || true;;
+   3) menu_change firewall-restart || true;;
+   4) menu_change firewall-disable || true;;
+   5) menu_change firewall-clear || true;;
+   6) menu_change firewall-clear --scope all || true;;
+   *) say 'Unknown choice.' '选项无效。' warning;;
+  esac
+ done
+}
+menu_tcp_ports() {
+ local choice first second
+ while :; do
+  if [[ $LANGUAGE == en ]]; then
+   ui_printf title '\n=== TCP port management ===\n'
+   ui_printf info ' 1 View ports (SSH and managed)\n'
+   ui_printf success ' 2 Add TCP port\n 3 Edit managed TCP port\n'
+   ui_printf error ' 4 Delete managed TCP port\n'
+   ui_printf muted ' 0 Back to main menu\n'; ui_printf prompt 'Choose: '
+  else
+   ui_printf title '\n=== TCP 端口管理 ===\n'
+   ui_printf info ' 1 查看端口（SSH 与本工具端口）\n'
+   ui_printf success ' 2 添加 TCP 端口\n 3 修改本工具 TCP 端口\n'
+   ui_printf error ' 4 删除本工具 TCP 端口\n'
+   ui_printf muted ' 0 返回主菜单\n'; ui_printf prompt '请选择：'
+  fi
+  menu_read || return 0; choice=$REPLY
+  case $choice in
+   0) return 0;;
+   1) menu_ports || say 'Port lookup failed.' '端口查询失败。' error; menu_pause;;
+   2|4)
+    menu_ports || true
+    if [[ $LANGUAGE == en ]]; then ui_printf prompt 'TCP port (blank cancels): '; else ui_printf prompt 'TCP端口（留空取消）：'; fi
+    menu_read || return 0; first=$REPLY
+    [[ -n $first ]] || continue
+    if [[ $choice == 2 ]]; then menu_change firewall-allow --port "$first" || true
+    else menu_change firewall-delete --port "$first" || true; fi;;
+   3)
+    menu_ports || true
+    if [[ $LANGUAGE == en ]]; then ui_printf prompt 'Current port (blank cancels): '; else ui_printf prompt '原端口（留空取消）：'; fi
+    menu_read || return 0; first=$REPLY
+    [[ -n $first ]] || continue
+    if [[ $LANGUAGE == en ]]; then ui_printf prompt 'New port (blank cancels): '; else ui_printf prompt '新端口（留空取消）：'; fi
+    menu_read || return 0; second=$REPLY
+    [[ -n $second ]] || continue
+    menu_change firewall-edit --port "$first" --to-port "$second" || true;;
+   *) say 'Unknown choice.' '选项无效。' warning;;
+  esac
  done
 }
 menu_fail2ban() {
@@ -1107,33 +1206,35 @@ menu_fail2ban() {
  while :; do
   say '=== Fail2ban protection ===' '=== Fail2ban 防护管理 ===' title
   if [[ $LANGUAGE == en ]]; then
-   ui_printf info '1 Status and bans  '; ui_printf success '2 Install/enable  3 Configure and enable\n'
-   ui_printf warning '4 Disable tool SSH jail  5 Restart Fail2ban service\n'
-   ui_printf success '6 Unban IP  7 Add whitelist IP  '; ui_printf info '8 Logs  9 Incremental bans\n'
-   ui_printf muted '0 Back\n'; ui_printf prompt 'Choose: '
+   ui_printf info ' 1 Status and bans         '; ui_printf success '2 Install/enable  3 Configure and enable\n'
+   ui_printf warning ' 4 Disable tool SSH jail   5 Restart Fail2ban service\n'
+   ui_printf success ' 6 Unban IP                7 Add whitelist IP\n'
+   ui_printf info ' 8 Logs                    9 Incremental bans\n'
+   ui_printf muted ' 0 Back to main menu\n'; ui_printf prompt 'Choose: '
   else
-   ui_printf info '1 状态与封禁列表  '; ui_printf success '2 安装并启用  3 配置参数并启用\n'
-   ui_printf warning '4 停用本工具SSH防护  5 重启Fail2ban服务\n'
-   ui_printf success '6 解封IP  7 添加白名单IP  '; ui_printf info '8 查看日志  9 递增封禁设置\n'
-   ui_printf muted '0 返回主菜单\n'; ui_printf prompt '请选择：'
+   ui_printf info ' 1 状态与封禁列表  '; ui_printf success '2 安装并启用      3 配置参数并启用\n'
+   ui_printf warning ' 4 停用本工具防护  5 重启Fail2ban服务\n'
+   ui_printf success ' 6 解封 IP         7 添加白名单 IP\n'
+   ui_printf info ' 8 查看日志        9 递增封禁设置\n'
+   ui_printf muted ' 0 返回主菜单\n'; ui_printf prompt '请选择：'
   fi
   menu_read || return 0; choice=$REPLY
   case $choice in
    0) return 0;;
-   1) menu_invoke fail2ban-status || say 'Status lookup failed.' '状态查询失败。' error;;
-   2) menu_change fail2ban-enable || say 'Action failed.' '操作失败。' error;;
-   3) menu_fail2ban_policy || say 'Action failed.' '操作失败。' error;;
-   4) menu_change fail2ban-disable || say 'Action failed.' '操作失败。' error;;
-   5) menu_change fail2ban-restart || say 'Action failed.' '操作失败。' error;;
+   1) menu_invoke fail2ban-status || say 'Status lookup failed.' '状态查询失败。' error; menu_pause;;
+   2) menu_change fail2ban-enable || true;;
+   3) menu_fail2ban_policy || true;;
+   4) menu_change fail2ban-disable || true;;
+   5) menu_change fail2ban-restart || true;;
    6|7)
     if [[ $choice == 6 ]]; then menu_invoke fail2ban-status || true; fi
     say 'IPv4/IPv6 address (blank cancels):' 'IPv4/IPv6地址（留空取消）：' prompt
     menu_read || return 0; address=$REPLY
     [[ -n $address ]] || continue
-    if [[ $choice == 6 ]]; then menu_change fail2ban-unban --ip "$address" || say 'Action failed.' '操作失败。' error
-    else menu_change fail2ban-whitelist --ip "$address" || say 'Action failed.' '操作失败。' error; fi;;
-   8) menu_invoke fail2ban-logs || say 'Log lookup failed.' '日志查询失败。' error;;
-   9) menu_fail2ban_increment || say 'Action failed.' '操作失败。' error;;
+    if [[ $choice == 6 ]]; then menu_change fail2ban-unban --ip "$address" || true
+    else menu_change fail2ban-whitelist --ip "$address" || true; fi;;
+   8) menu_invoke fail2ban-logs || say 'Log lookup failed.' '日志查询失败。' error; menu_pause;;
+   9) menu_fail2ban_increment || true;;
    *) say 'Unknown choice.' '选项无效。' warning;;
   esac
  done
@@ -1154,22 +1255,78 @@ ssh_status() {
  done
 }
 menu_ssh() {
- local choice=$1 port
- menu_invoke ssh-status || return 1
- case $choice in
-  9)
+ local kind=$1 port
+ if ! menu_invoke ssh-status; then
+  say 'Action failed.' '操作失败。' error
+  menu_pause
+  return 1
+ fi
+ case $kind in
+  add)
    say 'Keep old ports. Allow the new port in the cloud security group, then verify a NEW connection before closing anything.' '本步保留旧端口；请先放行云安全组，新增后用新连接验证，再关闭原登录方式。' warning
    say 'New SSH TCP port (blank cancels):' '新增SSH TCP端口（留空取消）：' prompt;;
-  10)
+  key-only)
    say 'Use a fresh public-key SSH connection made within five minutes. Keep the original session; no keys are created or imported.' '请从5分钟内新建的公钥SSH连接执行，保留原会话；本操作不生成或导入密钥。' warning
    menu_change ssh-key-only; return;;
-  11)
+  close)
    say 'Run through the NEW SSH port in a fresh connection. Keep the original session; enter the OLD port to close (blank cancels):' '请从新SSH端口的新连接执行，保留原会话；输入要关闭的旧端口（留空取消）：' prompt;;
  esac
  menu_read || return 0; port=$REPLY
  [[ -n $port ]] || return 0
- if [[ $choice == 9 ]]; then menu_change ssh-port --port "$port"
+ if [[ $kind == add ]]; then menu_change ssh-port --port "$port"
  else menu_change ssh-close-port --port "$port"; fi
+}
+menu_ssh_manage() {
+ local choice
+ while :; do
+  if [[ $LANGUAGE == en ]]; then
+   ui_printf title '\n=== SSH and public keys ===\n'
+   ui_printf muted 'Recommended: Import key -> Add port -> Verify new login -> Key-only -> Close old port\n'
+   ui_printf info ' 1 View SSH status\n 2 Public key fingerprints/import\n'
+   ui_printf success ' 3 Add SSH port (keep old ports)\n 4 Public-key-only login\n'
+   ui_printf warning ' 5 Close an old SSH port\n'
+   ui_printf muted ' 0 Back to main menu\n'; ui_printf prompt 'Choose: '
+  else
+   ui_printf title '\n=== SSH 与公钥管理 ===\n'
+   ui_printf muted '推荐顺序：导入公钥 → 新增端口 → 新连接验证 → 仅密钥登录 → 关闭旧端口\n'
+   ui_printf info ' 1 查看 SSH 状态\n 2 公钥指纹与导入\n'
+   ui_printf success ' 3 新增 SSH 端口（保留旧端口）\n 4 仅使用密钥登录\n'
+   ui_printf warning ' 5 关闭旧 SSH 端口\n'
+   ui_printf muted ' 0 返回主菜单\n'; ui_printf prompt '请选择：'
+  fi
+  menu_read || return 0; choice=$REPLY
+  case $choice in
+   0) return 0;;
+   1) menu_invoke ssh-status || say 'SSH status lookup failed.' 'SSH状态查询失败。' error; menu_pause;;
+   2) menu_public_keys;;
+   3) menu_ssh add || true;;
+   4) menu_ssh key-only || true;;
+   5) menu_ssh close || true;;
+   *) say 'Unknown choice.' '选项无效。' warning;;
+  esac
+ done
+}
+menu_status_maintenance() {
+ local choice
+ while :; do
+  if [[ $LANGUAGE == en ]]; then
+   ui_printf title '\n=== Status and backups ===\n'
+   ui_printf info ' 1 View overall status\n 2 Complete firewall rules\n 3 Backups and results\n'
+   ui_printf muted ' 0 Back to main menu\n'; ui_printf prompt 'Choose: '
+  else
+   ui_printf title '\n=== 状态与备份 ===\n'
+   ui_printf info ' 1 查看综合状态\n 2 查看完整防火墙规则\n 3 查看备份与执行结果\n'
+   ui_printf muted ' 0 返回主菜单\n'; ui_printf prompt '请选择：'
+  fi
+  menu_read || return 0; choice=$REPLY
+  case $choice in
+   0) return 0;;
+   1) menu_invoke status || say 'Guard status incomplete.' '保护工具状态查询不完整。' warning; menu_pause;;
+   2) menu_invoke rules || say 'Rule lookup failed.' '规则查询失败。' error; menu_pause;;
+   3) menu_invoke backups || say 'Backup lookup failed.' '备份查询失败。' error; menu_pause;;
+   *) say 'Unknown choice.' '选项无效。' warning;;
+  esac
+ done
 }
 protection_status() {
  say 'Changes take effect immediately; no confirmation or automatic rollback.' '操作成功后直接生效，无需二次确认，不自动回退。' success
@@ -1187,83 +1344,156 @@ protection_status() {
  ssh_status || say 'SSH status lookup failed.' 'SSH状态查询失败。' warning
  fail2ban_status
 }
+menu_dashboard() {
+ # Strict read-only live summary; never fails the menu or creates state files.
+ local fw_raw='' fw_tag='' fw_name='' fw_state='none'
+ fw_raw=$( (
+  detect_backend
+  state=inactive
+  case $BACKEND in
+   ufw) [[ $(os ufw status) != 'Status: active'* ]] || state=active;;
+   firewalld) ! os systemctl is-active --quiet firewalld || state=active;;
+   nftables) [[ -z $(os nft list table inet filter 2>/dev/null) ]] || state=active;;
+   iptables) if os systemctl is-active --quiet netfilter-persistent || os systemctl is-active --quiet iptables || os systemctl is-active --quiet ip6tables; then state=active; fi;;
+  esac
+  printf 'OK %s %s\n' "$BACKEND" "$state"
+ ) 2>&1 ) || true
+ if [[ $fw_raw == OK\ * ]]; then
+  read -r fw_tag fw_name fw_state <<< "$fw_raw"
+ elif [[ $fw_raw == *'conflicting firewall managers'* ]]; then
+  fw_state=conflict
+ fi
+ case $fw_state in
+  active)
+   if [[ $LANGUAGE == en ]]; then ui_printf success '  Firewall: %s (active)\n' "$fw_name"
+   else ui_printf success '  防火墙  ：%s（已启用）\n' "$fw_name"; fi;;
+  inactive)
+   if [[ $LANGUAGE == en ]]; then ui_printf warning '  Firewall: %s (inactive)\n' "$fw_name"
+   else ui_printf warning '  防火墙  ：%s（未启用）\n' "$fw_name"; fi;;
+  conflict)
+   if [[ $LANGUAGE == en ]]; then ui_printf error '  Firewall: conflicting managers (check rules)\n'
+   else ui_printf error '  防火墙  ：管理器冲突（请检查完整规则）\n'; fi;;
+  *)
+   if [[ $LANGUAGE == en ]]; then ui_printf warning '  Firewall: not configured\n'
+   else ui_printf warning '  防火墙  ：未安装/未启用\n'; fi;;
+ esac
+
+ local ssh_cfg='' ssh_ports='' ssh_pw='' ssh_kbd='' ssh_key='' ssh_am='' ssh_sess='' ssh_extra='' ssh_ok=0 ssh_pw_open=0 ssh_sess_text=''
+ if [[ -f $ROOT/etc/ssh/sshd_config ]] && ssh_cfg=$(os sshd -T -f "$ROOT/etc/ssh/sshd_config" 2>/dev/null); then
+  ssh_ok=1
+  ssh_ports=$(awk '$1=="port" {printf "%s%s", sep, $2; sep=","}' <<< "$ssh_cfg")
+  ssh_pw=$(awk '$1=="passwordauthentication" {print $2; exit}' <<< "$ssh_cfg")
+  ssh_kbd=$(awk '$1=="kbdinteractiveauthentication" {print $2; exit}' <<< "$ssh_cfg")
+  ssh_key=$(awk '$1=="pubkeyauthentication" {print $2; exit}' <<< "$ssh_cfg")
+  ssh_am=$(awk '$1=="authenticationmethods" {$1=""; sub(/^ /,""); print; exit}' <<< "$ssh_cfg")
+ fi
+ read -r _ _ _ ssh_sess ssh_extra <<< "${SSH_CONNECTION:-}"
+ if ! [[ -n ${ssh_sess:-} && -z ${ssh_extra:-} ]] || ! port_valid "$ssh_sess"; then ssh_sess=''; fi
+ if ((ssh_ok)); then
+  if [[ -n $ssh_sess ]]; then
+   if [[ $LANGUAGE == en ]]; then ssh_sess_text=" (session $ssh_sess)"; else ssh_sess_text="（当前连接 $ssh_sess）"; fi
+  fi
+  if [[ $ssh_am == publickey && $ssh_pw == no && $ssh_key == yes ]]; then
+   if [[ $LANGUAGE == en ]]; then ui_printf success '  SSH     : ports %s%s | global config: key-only\n' "${ssh_ports:-?}" "$ssh_sess_text"
+   else ui_printf success '  SSH     ：端口 %s%s｜全局配置：仅密钥登录\n' "${ssh_ports:-?}" "$ssh_sess_text"; fi
+  elif [[ $ssh_pw == no && $ssh_kbd == no && $ssh_key == yes ]]; then
+   if [[ $LANGUAGE == en ]]; then ui_printf success '  SSH     : ports %s%s | global config: password and keyboard-interactive off\n' "${ssh_ports:-?}" "$ssh_sess_text"
+   else ui_printf success '  SSH     ：端口 %s%s｜全局配置：密码及键盘交互已禁用\n' "${ssh_ports:-?}" "$ssh_sess_text"; fi
+  elif [[ $ssh_pw == yes || $ssh_kbd == yes ]]; then
+   ssh_pw_open=1
+   if [[ $LANGUAGE == en ]]; then ui_printf warning '  SSH     : ports %s%s | global config: password or keyboard-interactive enabled\n' "${ssh_ports:-?}" "$ssh_sess_text"
+   else ui_printf warning '  SSH     ：端口 %s%s｜全局配置：密码或键盘交互已启用\n' "${ssh_ports:-?}" "$ssh_sess_text"; fi
+  else
+   ssh_ok=0
+   say '  SSH     : authentication settings need inspection' '  SSH     ：认证配置需进一步检查' warning
+  fi
+ else
+  if [[ -n $ssh_sess ]]; then
+   if [[ $LANGUAGE == en ]]; then ui_printf warning '  SSH     : status unavailable (session %s)\n' "$ssh_sess"
+   else ui_printf warning '  SSH     ：状态未读取（当前连接 %s）\n' "$ssh_sess"; fi
+  else
+   if [[ $LANGUAGE == en ]]; then ui_printf warning '  SSH     : status unavailable\n'
+   else ui_printf warning '  SSH     ：状态未读取\n'; fi
+  fi
+ fi
+
+ local f2b_state=missing f2b_out='' f2b_banned=''
+ if has fail2ban-client 2>/dev/null; then
+  if os systemctl is-active --quiet fail2ban 2>/dev/null; then
+   if f2b_out=$(os fail2ban-client status server-guard-sshd 2>/dev/null); then
+    f2b_state=active
+    f2b_banned=$(awk -F: '/Currently banned/ {gsub(/[[:space:]]/,"",$2); print $2; exit}' <<< "$f2b_out")
+   else f2b_state=jail_off; fi
+  else f2b_state=stopped; fi
+ fi
+ case $f2b_state in
+  active)
+   if [[ $f2b_banned =~ ^[0-9]+$ ]]; then
+    if [[ $LANGUAGE == en ]]; then ui_printf success '  Fail2ban: active (%s banned)\n' "$f2b_banned"
+    else ui_printf success '  Fail2ban：运行中（当前封禁 %s 个 IP）\n' "$f2b_banned"; fi
+   else
+    if [[ $LANGUAGE == en ]]; then ui_printf success '  Fail2ban: active\n'
+    else ui_printf success '  Fail2ban：运行中\n'; fi
+   fi;;
+  jail_off)
+   if [[ $LANGUAGE == en ]]; then ui_printf warning '  Fail2ban: service active, tool jail off\n'
+   else ui_printf warning '  Fail2ban：服务运行中，本工具防护未启用\n'; fi;;
+  stopped)
+   if [[ $LANGUAGE == en ]]; then ui_printf warning '  Fail2ban: stopped\n'
+   else ui_printf warning '  Fail2ban：服务未运行\n'; fi;;
+  *)
+   if [[ $LANGUAGE == en ]]; then ui_printf warning '  Fail2ban: not installed\n'
+   else ui_printf warning '  Fail2ban：未安装\n'; fi;;
+ esac
+
+ if [[ $fw_state == conflict ]]; then
+  say '  Hint: conflicting firewalls detected; inspect native rules in Status and backups.' '  提示：检测到防火墙冲突，请进入“状态与备份”查看完整规则。' warning
+ elif [[ $fw_state != active ]]; then
+  say '  Hint: firewall inactive; enter Firewall management to install or start it.' '  提示：防火墙未启用，建议进入“防火墙管理”安装或启动。' muted
+ elif ((!ssh_ok)); then
+  say '  Hint: SSH authentication status is uncertain; inspect SSH status before changing login settings.' '  提示：SSH 认证状态未确认，请先进入“SSH 与公钥管理”检查状态。' warning
+ elif ((ssh_pw_open)); then
+  say '  Hint: SSH password or keyboard-interactive authentication is enabled; inspect SSH and public keys.' '  提示：SSH 已启用密码或键盘交互认证，可进入“SSH 与公钥管理”检查并配置仅密钥登录。' muted
+ elif [[ $f2b_state != active ]]; then
+  say '  Hint: Fail2ban SSH jail is off; enter Fail2ban protection to enable it.' '  提示：Fail2ban SSH 防护未启用，可进入“Fail2ban 防护”启用。' muted
+ else
+  say '  Hint: services are active; SSH summary shows global settings. Match rules and actual login require separate checks.' '  提示：防护服务已启用；SSH 摘要仅显示全局配置，Match 规则及实际登录效果需单独核对。' muted
+ fi
+}
 menu() {
- local choice first second
+ local choice
  if [[ ! -t 0 && -z $ADAPTER ]]; then die 'menu requires an interactive terminal / 菜单需要交互终端'; fi
  while :; do
   if [[ $LANGUAGE == en ]]; then
    ui_printf title '\n=== Server Guard ===\n'
-   ui_printf section '\n[Firewall]\n'
-   ui_printf success ' 1 Install and enable firewall   2 Start firewall\n 3 Restart/reload firewall       '; ui_printf warning '4 Stop firewall (keep rules)\n'
-   ui_printf section '\n[TCP ports]\n'
-   ui_printf info ' 5 View ports  '; ui_printf success '6 Add port\n 7 Edit port   '; ui_printf error '8 Delete port\n'
-   ui_printf section '\n[SSH]\n'
-   ui_printf success ' 9 Add SSH port (keep old ports)\n10 Public-key-only login\n'; ui_printf warning '11 Close an old SSH port\n'; ui_printf info '21 Public key fingerprints/import\n'
-   ui_printf muted '   Add port → verify a fresh key login → key-only → close old port\n'
-   ui_printf section '\n[Fail2ban]\n'
-   ui_printf success '12 Install and enable protection  '; ui_printf warning '13 Disable tool SSH protection\n'
-   ui_printf success '14 Configure and enable          '; ui_printf info '15 Protection management\n'
-   ui_printf section '\n[Status and maintenance]\n'
-   ui_printf info '16 View status  17 Complete firewall rules\n18 Backups and results\n'
-   ui_printf section '\n[Rule cleanup]\n'
-   ui_printf error '19 Clear owned ports  20 Clear all supported rules\n'
-   ui_printf muted '0 Exit\n'; ui_printf prompt 'Choose: '
+   menu_dashboard
+   ui_printf section '\n[Main menu]\n'
+   ui_printf success ' 1 Firewall management     '; ui_printf muted '(install/start/reload/stop/clear)\n'
+   ui_printf info    ' 2 TCP port management     '; ui_printf muted '(view/add/edit/delete ports)\n'
+   ui_printf success ' 3 SSH and public keys     '; ui_printf muted '(status/keys/add port/key-only/close port)\n'
+   ui_printf success ' 4 Fail2ban protection     '; ui_printf muted '(enable/policy/bans/whitelist/logs)\n'
+   ui_printf info    ' 5 Status and backups      '; ui_printf muted '(overview/full rules/backups)\n'
+   ui_printf muted   ' 0 Exit\n'; ui_printf prompt 'Choose: '
   else
    ui_printf title '\n╔══════════ 服务器保护菜单 ══════════╗\n'
-   ui_printf section '\n【防火墙】\n'
-   ui_printf success ' 1 安装并启用防火墙  2 启动防火墙\n 3 重启/重载防火墙   '; ui_printf warning '4 关闭防火墙（保留规则）\n'
-   ui_printf section '\n【TCP端口管理】\n'
-   ui_printf info ' 5 查看端口         '; ui_printf success '6 添加TCP端口\n 7 修改TCP端口      '; ui_printf error '8 删除TCP端口\n'
-   ui_printf section '\n【SSH】\n'
-   ui_printf success ' 9 新增SSH端口（保留旧端口）\n10 仅使用密钥登录\n'; ui_printf warning '11 关闭旧SSH端口\n'; ui_printf info '21 公钥指纹与导入\n'
-   ui_printf muted '   新增端口 → 新连接验证密钥 → 仅密钥登录 → 关闭旧端口\n'
-   ui_printf section '\n【Fail2ban防护】\n'
-   ui_printf success '12 安装并启用SSH防护 '; ui_printf warning '13 停用本工具SSH防护\n'
-   ui_printf success '14 配置参数并启用      '; ui_printf info '15 防护管理（状态/解封/白名单/日志）\n'
-   ui_printf section '\n【状态与维护】\n'
-   ui_printf info '16 查看状态         17 查看完整防火墙规则\n18 查看备份与执行结果\n'
-   ui_printf section '\n【规则清理】\n'
-   ui_printf error '19 清空本工具端口   20 清空全部受支持规则\n'
-   ui_printf muted ' 0 退出\n'; ui_printf prompt '请选择：'
+   menu_dashboard
+   ui_printf section '\n【主菜单】\n'
+   ui_printf success ' 1 防火墙管理      '; ui_printf muted '（安装/启停/重载/清空规则）\n'
+   ui_printf info    ' 2 TCP 端口管理    '; ui_printf muted '（查看/添加/修改/删除放行端口）\n'
+   ui_printf success ' 3 SSH 与公钥管理  '; ui_printf muted '（状态/公钥导入/改端口/仅密钥/关旧端口）\n'
+   ui_printf success ' 4 Fail2ban 防护   '; ui_printf muted '（安装/参数/递增封禁/解封/白名单/日志）\n'
+   ui_printf info    ' 5 状态与备份      '; ui_printf muted '（综合状态/完整防火墙规则/配置备份）\n'
+   ui_printf muted   ' 0 退出\n'; ui_printf prompt '请选择：'
   fi
   menu_read || return 0
   choice=$REPLY
   case $choice in
    0) return 0;;
-   1) menu_change firewall-setup || say 'Action failed.' '操作失败。' error;;
-   2) menu_change firewall-start || say 'Action failed.' '操作失败。' error;;
-   3) menu_change firewall-restart || say 'Action failed.' '操作失败。' error;;
-   4) menu_change firewall-disable || say 'Action failed.' '操作失败。' error;;
-   5) menu_ports || say 'Port lookup failed.' '端口查询失败。' error;;
-   6|8)
-    menu_ports || true
-    if [[ $LANGUAGE == en ]]; then ui_printf prompt 'TCP port (blank cancels): '; else ui_printf prompt 'TCP端口（留空取消）：'; fi
-    menu_read || return 0; first=$REPLY
-    [[ -n $first ]] || continue
-    case $choice in
-     6) menu_change firewall-allow --port "$first" || say 'Action failed.' '操作失败。' error;;
-     8) menu_change firewall-delete --port "$first" || say 'Action failed.' '操作失败。' error;;
-    esac;;
-   7)
-    menu_ports || true
-    if [[ $LANGUAGE == en ]]; then ui_printf prompt 'Current port: '; else ui_printf prompt '原端口：'; fi
-    menu_read || return 0; first=$REPLY
-    [[ -n $first ]] || continue
-    if [[ $LANGUAGE == en ]]; then ui_printf prompt 'New port: '; else ui_printf prompt '新端口：'; fi
-    menu_read || return 0; second=$REPLY
-    [[ -n $second ]] || continue
-    menu_change firewall-edit --port "$first" --to-port "$second" || say 'Action failed.' '操作失败。' error;;
-   9|10|11) menu_ssh "$choice" || say 'Action failed.' '操作失败。' error;;
-   21) menu_public_keys;;
-   12) menu_change fail2ban-enable || say 'Action failed.' '操作失败。' error;;
-   13) menu_change fail2ban-disable || say 'Action failed.' '操作失败。' error;;
-   14) menu_fail2ban_policy || say 'Action failed.' '操作失败。' error;;
-   15) menu_fail2ban;;
-   16) menu_invoke status || say 'Guard status incomplete.' '保护工具状态查询不完整。' warning;;
-   17) menu_invoke rules || say 'Rule lookup failed.' '规则查询失败。' error;;
-   18) menu_invoke backups || say 'Backup lookup failed.' '备份查询失败。' error;;
-   19) menu_change firewall-clear || say 'Action failed.' '操作失败。' error;;
-   20) menu_change firewall-clear --scope all || say 'Action failed.' '操作失败。' error;;
+   1) menu_firewall;;
+   2) menu_tcp_ports;;
+   3) menu_ssh_manage;;
+   4) menu_fail2ban;;
+   5) menu_status_maintenance;;
    *) say 'Unknown choice.' '选项无效。' warning;;
   esac
  done

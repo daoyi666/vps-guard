@@ -26,9 +26,9 @@ reject apply fail2ban-enable --increment true --apply
 [[ ! -e $GUARD_TEST_ROOT/var/lib/server-guard ]]
 ok 'Incremental bans use bounded defaults and reject invalid input or a disabled persistent database'
 reset_fixture
-printf '15\n9\ntrue\n2\n3600\nN\n0\n0\n' | run menu > "$work/increment-cancel"
+printf '4\n9\ntrue\n2\n3600\nN\n0\n0\n' | run menu > "$work/increment-cancel"
 [[ ! -e $GUARD_TEST_ROOT/var/lib/server-guard ]]
-printf '15\n9\ntrue\n2\n3600\ny\n0\n0\n' | run menu > "$work/increment-apply"
+printf '4\n9\ntrue\n2\n3600\ny\n0\n0\n' | run menu > "$work/increment-apply"
 grep -q '已生效' "$work/increment-apply"
 grep -qx 'bantime.factor = 2' "$GUARD_TEST_ROOT/etc/fail2ban/jail.d/server-guard.local"
 ok 'Incremental ban menu previews, cancels, and applies jail settings'
@@ -51,7 +51,7 @@ sed -i 's/^findtime = .*/findtime = 10m/;s/^bantime = .*/bantime = 1h/;s/^enable
 run apply ssh-port --port 2299 --apply >/dev/null
 grep -qx 'enabled = true' "$jail"
 grep -q 'fail2ban-client <reload> <--restart> <server-guard-sshd>' "$GUARD_TEST_ROOT/fixture/log"
-printf '14\n\n\n\ny\n0\n' | run menu > "$work/preserve-time-policy"
+printf '4\n3\n\n\n\ny\n0\n0\n' | run menu > "$work/preserve-time-policy"
 grep -q '已生效' "$work/preserve-time-policy"
 grep -qx 'findtime = 10m' "$jail"
 grep -qx 'bantime = 1h' "$jail"
@@ -141,9 +141,9 @@ for family in ubuntu rocky; do
  run plan fail2ban-enable > "$work/plan"
  [[ ! -e $GUARD_TEST_ROOT/var/lib/server-guard && ! -f $GUARD_TEST_ROOT/fixture/install.log ]]
  reject apply fail2ban-enable
- printf '12\nN\n0\n' | run menu > "$work/cancel"
+ printf '4\n2\nN\n0\n0\n' | run menu > "$work/cancel"
  [[ ! -f $GUARD_TEST_ROOT/fixture/install.log ]]
- printf '12\ny\n0\n' | run menu > "$work/install"
+ printf '4\n2\ny\n0\n0\n' | run menu > "$work/install"
  grep -q '已生效' "$work/install"
  [[ ! -f $GUARD_TEST_ROOT/fixture/missing-fail2ban-client && ! -f $GUARD_TEST_ROOT/fixture/fail2ban-masked ]]
  [[ $(cat "$GUARD_TEST_ROOT/fixture/services/fail2ban.active") == 1 && $(cat "$GUARD_TEST_ROOT/fixture/services/fail2ban.enabled") == 1 ]]

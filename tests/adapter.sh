@@ -127,7 +127,7 @@ case $cmd in
   esac;;
  sshd)
   case ${1:-} in
-   -T) [[ ! -f $F/sshd-T ]] || exit 1; printf 'port 2222\nport 2200\npasswordauthentication yes\n';;
+   -T) [[ ! -f $F/sshd-T ]] || exit 1; if [[ -f $F/sshd-output ]]; then cat "$F/sshd-output"; else printf 'port 2222\nport 2200\npasswordauthentication yes\n'; fi;;
    -t) [[ ! -f $F/sshd-t ]] || exit 1; if [[ -f $F/new-sshd-invalid ]] && grep -q '^Port 2299$' "${3:?}"; then exit 1; fi;;
    *) bad "$@";;
   esac;;

@@ -28,7 +28,7 @@ before=$(sha256sum "$GUARD_TEST_ROOT/etc/ssh/sshd_config")
 run plan ssh-key-only > "$work/key-plan"
 [[ $before == "$(sha256sum "$GUARD_TEST_ROOT/etc/ssh/sshd_config")" ]]
 [[ ! -e $GUARD_TEST_ROOT/var/lib/server-guard ]]
-printf '10\nN\n11\n\n0\n' | run menu > "$work/ssh-menu"
+printf '3\n4\nN\n5\n\n0\n0\n' | run menu > "$work/ssh-menu"
 grep -q '已取消' "$work/ssh-menu"
 [[ ! -e $GUARD_TEST_ROOT/var/lib/server-guard ]]
 metadata=$(stat -c '%u:%g:%a' "$GUARD_TEST_ROOT/etc/ssh/sshd_config")
@@ -111,11 +111,11 @@ reject apply ssh-close-port --port 2200 --apply
 ok 'An old listener that survives reload prevents firewall cleanup and success reporting'
 reset_ssh_fixture
 run apply fail2ban-enable --maxretry 7 --findtime 900 --bantime 7200 --apply >/dev/null
-printf '9\n2299\ny\n0\n' | run menu > "$work/ssh-flow-add"
+printf '3\n3\n2299\ny\n0\n0\n' | run menu > "$work/ssh-flow-add"
 original_connection=$SSH_CONNECTION
 export SSH_CONNECTION='2001:db8::20 45001 2001:db8::1 2299'
 printf 'Accepted publickey for root from 2001:db8::20 port 45001 ssh2: ED25519 %s\n' "$fp" > "$GUARD_TEST_ROOT/fixture/login-record"
-printf '10\ny\n11\n2222\ny\n0\n' | run menu > "$work/ssh-flow-finish"
+printf '3\n4\ny\n5\n2222\ny\n0\n0\n' | run menu > "$work/ssh-flow-finish"
 grep -qx 'PasswordAuthentication no' "$GUARD_TEST_ROOT/etc/ssh/sshd_config"
 grep -qx 'Port 2299' "$GUARD_TEST_ROOT/etc/ssh/sshd_config"
 ! grep -qx 'Port 2222' "$GUARD_TEST_ROOT/etc/ssh/sshd_config"
@@ -125,4 +125,4 @@ done
 ! grep '^port =' "$GUARD_TEST_ROOT/etc/fail2ban/jail.d/server-guard.local" | grep -qw 2222
 grep '^port =' "$GUARD_TEST_ROOT/etc/fail2ban/jail.d/server-guard.local" | grep -qw 2299
 export SSH_CONNECTION=$original_connection
-ok 'Menus 9/10/11 complete a verified-session migration while retaining customized Fail2ban limits'
+ok 'SSH submenu 3/4/5 completes a verified-session migration while retaining customized Fail2ban limits'

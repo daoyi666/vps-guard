@@ -52,10 +52,10 @@ reject apply ssh-key-import --user root --github sampleuser --apply
 ok 'HTTPS and GitHub imports use bounded verified downloads and never truncate existing authorizations'
 reset_key_fixture
 before=$(sha256sum "$target")
-printf '21\nroot\n2\n%s\nN\n0\n0\n' "$keyfile" | run menu > "$work/key-menu"
+printf '3\n2\nroot\n2\n%s\nN\n0\n0\n0\n' "$keyfile" | run menu > "$work/key-menu"
 grep -q '已取消' "$work/key-menu"
 [[ $before == "$(sha256sum "$target")" && ! -e $GUARD_TEST_ROOT/var/lib/server-guard ]]
-printf '21\nroot\n2\n%s\ny\n1\n0\n0\n' "$keyfile" | run menu > "$work/key-menu-apply"
+printf '3\n2\nroot\n2\n%s\ny\n1\n0\n0\n0\n' "$keyfile" | run menu > "$work/key-menu-apply"
 grep -q '新增公钥：1' "$work/key-menu-apply"
 ok 'Public key menu previews, cancels, applies a digest-bound import, and lists fingerprints'
 reset_key_fixture
