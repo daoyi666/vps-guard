@@ -169,9 +169,11 @@ backend_show_rules() {
    say 'IPv4 runtime rules:' 'IPv4运行规则：'; os iptables-save || return
    say 'IPv6 runtime rules:' 'IPv6运行规则：'; os ip6tables-save || return;;
   firewalld)
-   need firewall-cmd firewalld firewalld
-   say 'Runtime zones:' '运行区域规则：'; os firewall-cmd --list-all-zones || return
-   say 'Permanent zones:' '永久区域规则：'; os firewall-cmd --permanent --list-all-zones || return;;
+   firewalld_read_mode
+   if [[ $FW_OFFLINE == 0 ]]; then
+    say 'Runtime zones:' '运行区域规则：'; fw_query --list-all-zones || return
+   else say 'firewalld is stopped; showing saved zones only.' 'firewalld未运行，仅显示已保存区域规则。' warning; fi
+   say 'Permanent zones:' '永久区域规则：'; fw_query --permanent --list-all-zones || return;;
  esac
 }
 backend_read_ports() {
@@ -190,9 +192,17 @@ backend_read_ports() {
     case $status in 'Status: active'*) UFW_STATE=active;; 'Status: inactive') UFW_STATE=inactive;; *) die 'unknown UFW status';; esac
    fi;;
   firewalld)
-   need firewall-cmd firewalld firewalld
+   firewalld_read_mode
    fw_query --state >/dev/null || die 'cannot query firewalld state';;
  esac
+}
+firewalld_read_mode() {
+ need firewall-cmd firewalld firewalld
+ FW_OFFLINE=0 FIREWALLD_STATE=active
+ if ! os systemctl is-active --quiet firewalld; then
+  need firewall-offline-cmd firewalld firewalld
+  FW_OFFLINE=1 FIREWALLD_STATE=inactive
+ fi
 }
 iptables_shape() {
  # INPUT is protected ahead of all existing rules. Early raw/mangle/security
@@ -230,11 +240,14 @@ fw_query() {
 }
 fw_target() {
  local layer=$1 kind=$2 name=$3 output
- if [[ $layer == permanent ]]; then fw_query --permanent "--$kind=$name" --get-target
+ if [[ $layer == permanent ]]; then output=$(fw_query --permanent "--$kind=$name" --get-target) || return
  else
   output=$(fw_query "--$kind=$name" --list-all) || return
-  sed -n 's/^[[:space:]]*target: //p' <<< "$output"
+  output=$(sed -n 's/^[[:space:]]*target: //p' <<< "$output")
  fi
+ # firewalld 2.x renders the built-in reject target differently at runtime.
+ [[ $output != '%%REJECT%%' ]] || output=REJECT
+ printf '%s\n' "$output"
 }
 fw_bool() {
  if fw_query "$@" >/dev/null 2>&1; then echo yes; else local rc=$?; [[ $rc == 1 ]] || return "$rc"; echo no; fi
@@ -261,21 +274,25 @@ fw_simple() {
     value=$(fw_query "${args[@]}" --zone="$zone" --list-"$prop") || die 'cannot inspect zone'
     [[ -z $value ]] || die "complex firewalld zone $zone ($prop) refused"
    done
-   for option in masquerade icmp-block-inversion; do
+   for option in icmp-block-inversion; do
     if fw_query "${args[@]}" --zone="$zone" --query-"$option" >/dev/null 2>&1; then die "complex firewalld zone $zone ($option) refused"; else [[ $? == 1 ]] || die 'unsupported zone introspection'; fi
    done
    value=$(fw_target "$prefix" zone "$zone") || die 'cannot inspect target'
    [[ $value == default || $value == ACCEPT || $value == DROP || $value == REJECT || $value == '%%REJECT%%' ]] || die 'unsupported zone target'
    if [[ $prefix == runtime ]]; then
     [[ $value == "$(fw_target permanent zone "$zone")" ]] || die 'runtime/permanent target mismatch refused'
-    value=$(fw_bool --zone="$zone" --query-forward) || die 'forward introspection unsupported'
-    [[ $value == "$(fw_bool --permanent --zone="$zone" --query-forward)" ]] || die 'runtime/permanent forwarding mismatch refused'
+    # Default external zones use masquerading for forwarded traffic. It does
+    # not override local SSH INPUT ports; preserve it and require consistency.
+    for option in forward masquerade; do
+     value=$(fw_bool --zone="$zone" --query-"$option") || die 'forward/masquerade introspection unsupported'
+     [[ $value == "$(fw_bool --permanent --zone="$zone" --query-"$option")" ]] || die 'runtime/permanent forwarding or masquerade mismatch refused'
+    done
    fi
   done
  done
 }
 firewall_service_preflight() {
- local service status tables
+ local service status database actions
  case $BACKEND in
   ufw|firewalld|nftables) service=$BACKEND;;
   iptables) [[ $FAMILY == debian ]] && service=netfilter-persistent || service='iptables ip6tables';;
@@ -286,9 +303,14 @@ firewall_service_preflight() {
    [[ $status != masked* ]] || die 'Firewall service was masked by administrator / 防火墙已被管理员屏蔽，请先检查'
   done
  fi
- if [[ $BACKEND == nftables && $ACTION == firewall-disable ]]; then
-  tables=$(os nft list tables) || die 'Cannot inspect nftables tables'
-  ! grep -qx 'table inet f2b-table' <<< "$tables" || die 'Stopping nftables may flush Fail2ban rules; use UFW/firewalld lifecycle management / nftables停止服务可能清除Fail2ban规则，当前拒绝执行'
+ if [[ $BACKEND == firewalld && $ACTION == firewall-disable ]] && os systemctl is-active --quiet fail2ban; then
+  need fail2ban-client fail2ban fail2ban-server
+  os fail2ban-client -t >/dev/null || die 'Fix Fail2ban configuration before stopping firewalld / 请先修复Fail2ban配置'
+  database=$(os fail2ban-client get dbfile) || die 'Cannot inspect Fail2ban persistence'
+  database=$(sed 's/^[`|]- //' <<< "$database" | tail -n 1)
+  [[ $database == /* && -f $ROOT$database ]] || die 'Stopping firewalld may stop Fail2ban; a persistent ban database is required / 关闭firewalld可能联动停止Fail2ban，需要持久封禁数据库'
+  actions=$(os fail2ban-client -d) || die 'Cannot inspect Fail2ban actions'
+  [[ $actions != *firewall-cmd* ]] || die 'Fail2ban uses firewalld-dependent actions; disable those jails or change their actions first / Fail2ban封禁动作依赖firewalld，请先停用相关jail或更换动作'
  fi
 }
 backend_preflight() {
@@ -376,17 +398,31 @@ iptables_build() {
   {print}
  ' "$input" > "$output.clean"
  {
-  printf ':SG_INPUT - [0:0]\n:SG_REPLY - [0:0]\n-A INPUT -j SG_INPUT\n-A OUTPUT -j SG_REPLY\n-A SG_INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT\n-A SG_REPLY -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT\n'
+  printf ':SG_INPUT - [0:0]\n:SG_REPLY - [0:0]\n-A OUTPUT -j SG_REPLY\n-A SG_INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT\n-A SG_REPLY -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT\n'
   for p in "${PORTS[@]}"; do printf -- '-A SG_INPUT -p tcp --dport %s -j ACCEPT\n' "$p"; done
   if [[ $ACTION != firewall-clear && $ACTION != firewall-disable && $mode != all ]]; then
-   awk -v remove="$([[ $ACTION == firewall-edit || $ACTION == firewall-delete ]] && echo "$PORT")" '/^-A SG_INPUT -p tcp --dport [0-9]+ -j ACCEPT$/ && $6!=remove' "$input"
+   local existing remove=''
+   [[ $ACTION != firewall-edit && $ACTION != firewall-delete ]] || remove=$PORT
+   while read -r existing; do
+    [[ -n $existing && $existing != "$remove" ]] || continue
+    # iptables-save adds '-m tcp'; parse both canonical spellings so unrelated
+    # tool ports survive subsequent changes and runtime ownership stays visible.
+    printf -- '-A SG_INPUT -p tcp --dport %s -j ACCEPT\n' "$existing"
+   done < <(iptables_owned_ports < "$input")
   fi
   printf -- '-A SG_INPUT -j RETURN\n-A SG_REPLY -j RETURN\n'
  } > "$output.owned"
  awk -v file="$output.owned" '
-  !inserted && (/^-A / || /^COMMIT$/) {while((getline x < file)>0)print x; close(file); inserted=1}
+  # Keep foreign rules in their original order, placing our allow jump after
+  # Fail2ban INPUT jumps so a firewall update cannot bypass existing bans.
+  NR==FNR {if (/^-A INPUT / && / -(j|g) f2b-[^[:space:]]+([[:space:]]|$)/) lastban=FNR; next}
+  !inserted && (/^-A / || /^COMMIT$/) {
+   while((getline x < file)>0)print x; close(file); inserted=1
+   if (!lastban) print "-A INPUT -j SG_INPUT"
+  }
   {print}
- ' "$output.clean" > "$output"
+  FNR==lastban {print "-A INPUT -j SG_INPUT"}
+ ' "$output.clean" "$output.clean" > "$output"
 }
 ufw_persistent_preflight() {
  local root=$1 file
@@ -398,6 +434,9 @@ ufw_persistent_preflight() {
 }
 ufw_early_paths() {
  awk '
+  # UFW emits this logging-only RETURN insertion in user.rules/user6.rules.
+  # It neither grants access nor changes the protected before-input path.
+  /^-I ufw6?-logging-deny -m conntrack --ctstate INVALID -j RETURN( -m limit --limit 3\/min --limit-burst 10)?$/ {next}
   /^-/ && $1!="-A" {bad=1}
   /^-A ufw6?-before-logging-(input|output) / {
    target=""; for(i=3;i<=NF;i++){if($i=="-g")bad=1; if($i=="-j")target=$(i+1)}
@@ -431,13 +470,29 @@ ufw_build() {
  # head of the before chains, not at the tail of already populated built-ins.
  sed "s/^-A INPUT -j SG_INPUT$/-A $prefix-before-input -j SG_INPUT/;s/^-A OUTPUT -j SG_REPLY$/-A $prefix-before-output -j SG_REPLY/" "$output.generic" > "$output"
 }
+ufw_clear_runtime_base() {
+ # UFW's reset reloads its own chains, but may leave unrelated filter rules.
+ # Keep the regenerated UFW/Guard path so UFW stays active after the clear.
+ awk '
+  /^\*filter$|^COMMIT$/ {print; next}
+  /^:(INPUT|OUTPUT|FORWARD) / || /^:(ufw6?-|SG_(INPUT|REPLY) )/ {print; next}
+  /^-A (ufw6?-|SG_(INPUT|REPLY) )/ {print; next}
+  /^-A (INPUT|OUTPUT|FORWARD) -j ufw6?-[[:alnum:]_-]+$/ {print}
+ '
+}
 persist_iptables() {
  local path4 path6 mode=$1 base4 base6
  if [[ $FAMILY == debian ]]; then path4=$ROOT/etc/iptables/rules.v4; path6=$ROOT/etc/iptables/rules.v6
  else path4=$ROOT/etc/sysconfig/iptables; path6=$ROOT/etc/sysconfig/ip6tables; fi
  base4=$path4; base6=$path6
- [[ -f $base4 ]] || base4=$TX/v4.new
- [[ -f $base6 ]] || base6=$TX/v6.new
+ if [[ ! -f $base4 ]]; then
+  base4=$TX/static4.base
+  awk '!(/^:f2b-/ || /^-A f2b-/ || / -(j|g) f2b-[^[:space:]]+([[:space:]]|$)/)' "$TX/v4.new" > "$base4"
+ fi
+ if [[ ! -f $base6 ]]; then
+  base6=$TX/static6.base
+  awk '!(/^:f2b-/ || /^-A f2b-/ || / -(j|g) f2b-[^[:space:]]+([[:space:]]|$)/)' "$TX/v6.new" > "$base6"
+ fi
  iptables_build "$base4" "$TX/p4.new" "$mode"
  iptables_build "$base6" "$TX/p6.new" "$mode"
  if [[ $FAMILY == debian ]]; then
@@ -493,7 +548,9 @@ backend_change() {
      ufw_build "$ROOT/etc/ufw/before6.rules" "$TX/ufw6.new"
      cp "$TX/ufw4.new" "$ROOT/etc/ufw/before.rules"
      cp "$TX/ufw6.new" "$ROOT/etc/ufw/before6.rules"
-     if [[ $ACTION == firewall-disable ]]; then os ufw --force disable; else os ufw --force enable; fi
+     os ufw --force enable
+     os iptables-save | ufw_clear_runtime_base > "$TX/v4.new"
+     os ip6tables-save | ufw_clear_runtime_base > "$TX/v6.new"
     else
      ufw_build "$ROOT/etc/ufw/before.rules" "$TX/ufw4.new"
      ufw_build "$ROOT/etc/ufw/before6.rules" "$TX/ufw6.new"
@@ -501,8 +558,17 @@ backend_change() {
      cp "$TX/ufw6.new" "$ROOT/etc/ufw/before6.rules"
     fi
    else persist_iptables "$mode"; fi
-   os iptables-restore < "$TX/v4.new"
-   os ip6tables-restore < "$TX/v6.new";;
+   if [[ $mode == all ]]; then
+    # Clearing firewall rules must not silently disable independent Fail2ban.
+    # Merge only into runtime, after permanent files have been generated.
+    iptables_keep_fail2ban "$source_tx/ipv4.runtime" "$TX/v4.new" "$TX/clear4.load"
+    iptables_keep_fail2ban "$source_tx/ipv6.runtime" "$TX/v6.new" "$TX/clear6.load"
+    os iptables-restore < "$TX/clear4.load"
+    os ip6tables-restore < "$TX/clear6.load"
+   else
+    os iptables-restore < "$TX/v4.new"
+    os ip6tables-restore < "$TX/v6.new"
+   fi;;
   firewalld)
    if [[ $ACTION == firewall-edit || $ACTION == firewall-delete ]]; then
     local layer owned_zone owned_port; local -a layer_args
@@ -537,12 +603,17 @@ backend_change() {
     if [[ $ACTION == firewall-clear || $ACTION == firewall-disable ]]; then
      if [[ -f $STATE/firewalld.owned ]]; then
       local layer owned_zone owned_port; local -a layer_args
+      : > "$TX/firewalld.retained"
       while read -r layer owned_zone owned_port; do
        [[ $layer =~ ^(runtime|permanent)$ && $owned_zone =~ ^[A-Za-z0-9_-]+$ ]] && port_valid "$owned_port" || die 'invalid owned firewall registry'
+       if protected_port "$owned_port"; then
+        printf '%s %s %s\n' "$layer" "$owned_zone" "$owned_port" >> "$TX/firewalld.retained"
+        continue
+       fi
        layer_args=(); [[ $layer == runtime ]] || layer_args+=(--permanent)
        fw_query "${layer_args[@]}" --zone="$owned_zone" --remove-port="$owned_port/tcp" >/dev/null
       done < "$STATE/firewalld.owned"
-      : > "$STATE/firewalld.owned"
+      cp "$TX/firewalld.retained" "$STATE/firewalld.owned"
      fi
     fi
     # Add to EVERY zone, not only default: source/interface zones may differ.
@@ -562,8 +633,58 @@ backend_change() {
    fi;;
  esac
 }
-firewall_service_change() {
+iptables_keep_fail2ban() {
+ local runtime=$1 candidate=$2 output=$3
+ # Persisted firewall policy must not replace live standard Fail2ban chains.
+ # Keep these rules only in the runtime load, never add dynamic bans to disk.
+ awk '
+  function f2b() {return /^:f2b-/ || /^-A f2b-/ || / -(j|g) f2b-[^[:space:]]+([[:space:]]|$)/}
+  NR==FNR {if(f2b()) bans=bans $0 "\n"; next}
+  f2b() {next}
+  !inserted && (/^-A / || /^COMMIT$/) {printf "%s",bans; inserted=1}
+  {print}
+ ' "$runtime" "$candidate" > "$output"
+}
+firewall_service_change() (
  local service zone p family source runtime owned_zone owned_port
+ local preserve_nft=0 tables fail2ban_was_active=0
+ if [[ $BACKEND == firewalld ]] && os systemctl is-active --quiet fail2ban; then fail2ban_was_active=1; fi
+ # Distribution units may have PartOf=firewalld.service. Keep an already
+ # running Fail2ban service running even if the firewall operation fails.
+ restore_dependent_fail2ban() {
+  local rc=$? attempt ready=0 current_tables
+  trap - EXIT
+  if ((preserve_nft)); then
+   if current_tables=$(os nft list tables); then
+    if ! grep -qx 'table inet f2b-table' <<< "$current_tables"; then os nft -f "$TX/fail2ban.nft" || rc=1; fi
+   else rc=1; fi
+  fi
+  if ((fail2ban_was_active)) && ! os systemctl is-active --quiet fail2ban; then
+   if os systemctl start fail2ban; then
+    for attempt in {1..10}; do
+     if os fail2ban-client status >/dev/null 2>&1; then
+      if [[ $(fail2ban_value enabled) != true ]] || os fail2ban-client status server-guard-sshd >/dev/null 2>&1; then ready=1; break; fi
+     fi
+     sleep 1
+    done
+   fi
+   if ((!ready)); then
+    say 'Could not restore the previously running Fail2ban service.' '无法恢复原先运行的Fail2ban服务，请立即检查。' error >&2
+    rc=1
+   fi
+  fi
+  exit "$rc"
+ }
+ trap restore_dependent_fail2ban EXIT
+ # nftables.service ExecStop may flush the complete ruleset. Preserve the
+ # independent Fail2ban table across lifecycle operations, including start.
+ if [[ $BACKEND == nftables ]]; then
+  tables=$(os nft list tables) || die 'Cannot inspect independent Fail2ban table'
+  if grep -qx 'table inet f2b-table' <<< "$tables"; then
+   os nft list table inet f2b-table > "$TX/fail2ban.nft"
+   preserve_nft=1
+  fi
+ fi
  if [[ $ACTION == firewall-disable ]]; then
   say 'Stopping the firewall; saved port rules are retained.' '正在关闭防火墙，保留已保存的端口规则。' warning
   case $BACKEND in
@@ -574,7 +695,9 @@ firewall_service_change() {
     if [[ $FAMILY == debian ]]; then os systemctl stop netfilter-persistent; os systemctl disable netfilter-persistent
     else for service in iptables ip6tables; do os systemctl stop "$service"; os systemctl disable "$service"; done; fi
     printf '*filter\n:INPUT ACCEPT [0:0]\n:FORWARD ACCEPT [0:0]\n:OUTPUT ACCEPT [0:0]\nCOMMIT\n' > "$TX/iptables.stopped"
-    os iptables-restore < "$TX/iptables.stopped"; os ip6tables-restore < "$TX/iptables.stopped";;
+    iptables_keep_fail2ban "$TX/ipv4.runtime" "$TX/iptables.stopped" "$TX/stopped4.new"
+    iptables_keep_fail2ban "$TX/ipv6.runtime" "$TX/iptables.stopped" "$TX/stopped6.new"
+    os iptables-restore < "$TX/stopped4.new"; os ip6tables-restore < "$TX/stopped6.new";;
   esac
  else
   say "Preparing SSH protection before loading $BACKEND rules." "正在准备SSH放行，再加载 $BACKEND 规则。"
@@ -614,16 +737,23 @@ firewall_service_change() {
     for family in 4 6; do
      if [[ $FAMILY == debian ]]; then source=$ROOT/etc/iptables/rules.v$family
      elif [[ $family == 4 ]]; then source=$ROOT/etc/sysconfig/iptables; else source=$ROOT/etc/sysconfig/ip6tables; fi
-     if [[ ! -f $source ]]; then source=$TX/ipv$family.runtime; fi
+     if [[ ! -f $source ]]; then
+      # A missing persistent file uses the runtime policy as its starting
+      # point, but transient bans must still come only from the runtime merge.
+      source=$TX/static$family.base
+      awk '!(/^:f2b-/ || /^-A f2b-/ || / -(j|g) f2b-[^[:space:]]+([[:space:]]|$)/)' "$TX/ipv$family.runtime" > "$source"
+     fi
      [[ -s $source ]] || die 'Saved firewall rules missing; install/enable the firewall first / 缺少已保存规则，请先安装并启用防火墙'
      iptables_build "$source" "$TX/start$family.new" owned
      if [[ $FAMILY == debian ]]; then source=$ROOT/etc/iptables/rules.v$family
      elif [[ $family == 4 ]]; then source=$ROOT/etc/sysconfig/iptables; else source=$ROOT/etc/sysconfig/ip6tables; fi
      mkdir -p "${source%/*}"; cp "$TX/start$family.new" "$source"
     done
-    os iptables-restore < "$TX/start4.new"; os ip6tables-restore < "$TX/start6.new"
     if [[ $FAMILY == debian ]]; then os systemctl enable netfilter-persistent; os systemctl start netfilter-persistent
-    else for service in iptables ip6tables; do os systemctl enable "$service"; os systemctl start "$service"; done; fi;;
+    else for service in iptables ip6tables; do os systemctl enable "$service"; os systemctl start "$service"; done; fi
+    iptables_keep_fail2ban "$TX/ipv4.runtime" "$TX/start4.new" "$TX/load4.new"
+    iptables_keep_fail2ban "$TX/ipv6.runtime" "$TX/start6.new" "$TX/load6.new"
+    os iptables-restore < "$TX/load4.new"; os ip6tables-restore < "$TX/load6.new";;
    nftables)
     source=$ROOT/etc/nftables.conf
     [[ -f $source ]] || source=$TX/nft.runtime
@@ -637,7 +767,7 @@ firewall_service_change() {
   esac
  fi
  printf '%s\n' "$BACKEND" > "$STATE/firewall.backend"
-}
+)
 protected_port() { local p; for p in "${PROTECTED_PORTS[@]}"; do [[ $p != "$1" ]] || return 0; done; return 1; }
 fw_port_unowned_or_inconsistent() {
  local p=$1 zone layer current; local -a args=()
@@ -654,7 +784,12 @@ fw_port_unowned_or_inconsistent() {
  done
  return 1
 }
-iptables_owned_ports() { awk '/^-A SG_INPUT -p tcp --dport [0-9]+ -j ACCEPT$/ {print $6}' | sort -nu; }
+iptables_owned_ports() {
+ awk '
+  /^-A SG_INPUT -p tcp --dport [0-9]+ -j ACCEPT$/ {print $6}
+  /^-A SG_INPUT -p tcp -m tcp --dport [0-9]+ -j ACCEPT$/ {print $8}
+ ' | sort -nu
+}
 nft_owned_ports() {
  sed -n 's/^[[:space:]]*tcp dport { \([0-9, ]*\) } accept comment "server-guard"$/\1/p' | tr ', ' '\n' | sed '/^$/d' | sort -nu
 }

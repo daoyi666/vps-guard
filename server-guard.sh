@@ -6,6 +6,8 @@ umask 077
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 LANGUAGE=zh ROOT='' ADAPTER='' MODE=${1:-menu} ACTION='' PORT='' TO_PORT='' ID='' SCOPE=owned APPLY=0 DRY=0 BACKEND_REQUEST='' MENU_EXTRA=0
 F2B_MAXRETRY='' F2B_FINDTIME='' F2B_BANTIME='' F2B_OPTIONS=0
+F2B_INCREMENT='' F2B_FACTOR='' F2B_MAXTIME=''
+KEY_USER='' KEY_FILE='' KEY_URL='' KEY_GITHUB='' KEY_DIGEST='' KEY_OPTIONS=0
 F2B_INSTALL=0 TARGET_IP='' FW_OFFLINE=0 SSH_SOCKET='' SSH_SERVICE=''
 [[ $# == 0 ]] || shift
 ui_printf() {
@@ -52,15 +54,22 @@ while (($#)); do
  case $1 in
   --apply) APPLY=1; MENU_EXTRA=1; shift;;
   --dry-run) DRY=1; MENU_EXTRA=1; shift;;
-  --lang|--port|--to-port|--scope|--backend|--maxretry|--findtime|--bantime|--ip)
+  --user|--key-file|--key-url|--github|--key-sha256)
+   (($# >= 2)) && [[ -n $2 ]] || die 'missing public key option value'
+   case $1 in --user) KEY_USER=$2;; --key-file) KEY_FILE=$2;; --key-url) KEY_URL=$2;; --github) KEY_GITHUB=$2;; --key-sha256) KEY_DIGEST=$2;; esac
+   KEY_OPTIONS=1; MENU_EXTRA=1; shift 2;;
+  --lang|--port|--to-port|--scope|--backend|--maxretry|--findtime|--bantime|--increment|--ban-factor|--ban-maxtime|--ip)
    (($# >= 2)) || die 'missing option value / 缺少参数值'
-   case $1 in --maxretry|--findtime|--bantime) [[ -n $2 ]] || die 'missing Fail2ban option value / 缺少封禁参数值';; esac
+   case $1 in --maxretry|--findtime|--bantime|--increment|--ban-factor|--ban-maxtime) [[ -n $2 ]] || die 'missing Fail2ban option value / 缺少封禁参数值';; esac
    case $1 in --lang) LANGUAGE=$2;; --port) PORT=$2; MENU_EXTRA=1;; --to-port) TO_PORT=$2; MENU_EXTRA=1;; --scope) SCOPE=$2; MENU_EXTRA=1;; --backend) BACKEND_REQUEST=$2; MENU_EXTRA=1;; --ip) TARGET_IP=$2; MENU_EXTRA=1;;
     --maxretry) F2B_MAXRETRY=$2; F2B_OPTIONS=1; MENU_EXTRA=1;;
     --findtime) F2B_FINDTIME=$2; F2B_OPTIONS=1; MENU_EXTRA=1;;
     --bantime) F2B_BANTIME=$2; F2B_OPTIONS=1; MENU_EXTRA=1;;
+    --increment) F2B_INCREMENT=$2; F2B_OPTIONS=1; MENU_EXTRA=1;;
+    --ban-factor) F2B_FACTOR=$2; F2B_OPTIONS=1; MENU_EXTRA=1;;
+    --ban-maxtime) F2B_MAXTIME=$2; F2B_OPTIONS=1; MENU_EXTRA=1;;
    esac; shift 2;;
-  firewall-setup|firewall-start|firewall-restart|firewall-allow|firewall-edit|firewall-delete|firewall-disable|firewall-clear|ssh-port|fail2ban-enable|fail2ban-disable|fail2ban-restart|fail2ban-unban|fail2ban-whitelist)
+  ssh-key-import|firewall-setup|firewall-start|firewall-restart|firewall-allow|firewall-edit|firewall-delete|firewall-disable|firewall-clear|ssh-port|ssh-key-only|ssh-close-port|fail2ban-enable|fail2ban-disable|fail2ban-restart|fail2ban-unban|fail2ban-whitelist)
    [[ -z $ACTION ]] || die 'only one action / 每次仅一个动作'; ACTION=$1; shift;;
   *) die 'unknown argument / 未知参数';;
  esac
@@ -70,16 +79,38 @@ done
 [[ -z $PORT ]] || port_valid "$PORT" || die 'invalid port / 端口无效'
 [[ -z $TO_PORT ]] || port_valid "$TO_PORT" || die 'invalid destination port / 新端口无效'
 [[ -z $TO_PORT || $ACTION == firewall-edit ]] || die '--to-port is only for firewall-edit'
+[[ $SCOPE == owned || $ACTION == firewall-clear ]] || die '--scope all is only for firewall-clear / 整机范围仅适用于清空防火墙规则'
+if [[ -n $PORT ]]; then
+ case $ACTION in firewall-allow|firewall-edit|firewall-delete|ssh-port|ssh-close-port) :;; *) die '--port is not used for this action / 此操作不接受端口参数';; esac
+fi
+[[ $MODE != plan || $APPLY == 0 ]] || die 'plan cannot take --apply / 预览不能同时指定执行'
 [[ -z $BACKEND_REQUEST || $BACKEND_REQUEST =~ ^(nftables|iptables|ufw|firewalld)$ ]] || die 'invalid backend'
 case $MODE in confirm|rollback) die 'Confirmation and rollback commands were removed; successful changes take effect immediately / 确认和回退命令已取消，成功执行后直接生效';; esac
-[[ $MODE =~ ^(menu|status|ports|rules|backups|fail2ban-status|fail2ban-logs|plan|apply|recover)$ ]] || die 'use menu/status/ports/rules/backups/fail2ban-status/fail2ban-logs/plan/apply'
+[[ $MODE =~ ^(menu|status|ssh-status|ssh-keys|ports|rules|backups|fail2ban-status|fail2ban-logs|plan|apply|recover)$ ]] || die 'use menu/status/ssh-status/ssh-keys/ports/rules/backups/fail2ban-status/fail2ban-logs/plan/apply'
+if ((KEY_OPTIONS)) || [[ $ACTION == ssh-key-import || $MODE == ssh-keys ]]; then
+ [[ $ACTION == ssh-key-import && ($MODE == plan || $MODE == apply) || $MODE == ssh-keys && -z $ACTION ]] || die 'key options require ssh-keys or plan/apply ssh-key-import'
+ [[ $KEY_USER =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*\$?$ ]] || die '--user is required / 请指定目标账户--user'
+ [[ -z $PORT$TO_PORT$TARGET_IP$BACKEND_REQUEST && $SCOPE == owned && $F2B_OPTIONS == 0 ]] || die 'public key management takes no firewall/Fail2ban options'
+ [[ -z $KEY_DIGEST || $KEY_DIGEST =~ ^[a-f0-9]{64}$ ]] || die 'invalid key source SHA256'
+ if [[ $MODE == ssh-keys ]]; then
+  [[ -z $KEY_FILE$KEY_URL$KEY_GITHUB$KEY_DIGEST && $APPLY == 0 && $DRY == 0 ]] || die 'ssh-keys is read-only'
+ else
+  sources=0
+  for source in "$KEY_FILE" "$KEY_URL" "$KEY_GITHUB"; do [[ -z $source ]] || sources=$((sources+1)); done
+  [[ $sources == 1 ]] || die 'choose exactly one key source / 请选择一种公钥来源'
+  [[ -z $KEY_GITHUB || $KEY_GITHUB =~ ^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}$ ]] || die 'invalid GitHub username'
+  [[ -z $KEY_URL || $KEY_URL == https://* ]] || die 'key URL must use HTTPS'
+ fi
+fi
 if [[ $ACTION == fail2ban-unban || $ACTION == fail2ban-whitelist ]]; then
  address_valid "$TARGET_IP" || die '--ip requires a valid IPv4/IPv6 address / 请输入有效IPv4或IPv6地址'
 else [[ -z $TARGET_IP ]] || die '--ip is only for fail2ban-unban/fail2ban-whitelist'; fi
-case $ACTION in firewall-start|firewall-restart|firewall-disable|fail2ban-*) [[ -z $PORT$TO_PORT ]] || die 'this action takes no port options / 此操作不接受端口参数';; esac
+case $ACTION in firewall-start|firewall-restart|firewall-disable|ssh-key-only|fail2ban-*) [[ -z $PORT$TO_PORT ]] || die 'this action takes no port options / 此操作不接受端口参数';; esac
 if ((F2B_OPTIONS)); then
  [[ ($MODE == plan || $MODE == apply) && $ACTION == fail2ban-enable ]] || die 'Fail2ban options require plan/apply fail2ban-enable / 封禁参数仅用于启用Fail2ban'
- for setting in "$F2B_MAXRETRY:100" "$F2B_FINDTIME:604800" "$F2B_BANTIME:31536000"; do
+ [[ -z $F2B_INCREMENT || $F2B_INCREMENT == true || $F2B_INCREMENT == false ]] || die '--increment must be true/false'
+ [[ -z $F2B_FACTOR ]] || { [[ $F2B_FACTOR =~ ^[0-9]{1,3}(\.[0-9]{1,3})?$ ]] && awk -v n="$F2B_FACTOR" 'BEGIN {exit !(n>=1 && n<=100)}'; } || die '--ban-factor must be 1..100'
+ for setting in "$F2B_MAXRETRY:100" "$F2B_FINDTIME:604800" "$F2B_BANTIME:31536000" "$F2B_MAXTIME:31536000"; do
   value=${setting%:*}; limit=${setting#*:}
   [[ -z $value ]] || { [[ $value =~ ^[1-9][0-9]{0,7}$ ]] && ((10#$value <= limit)); } || die 'invalid Fail2ban setting: maxretry 1..100, findtime 1..604800 seconds, bantime 1..31536000 seconds / 封禁参数须为范围内的整数（时间单位为秒）'
  done
@@ -178,9 +209,10 @@ discover() {
  mapfile -t PORTS < <(printf '%s\n' "${PORTS[@]}" | sort -nu)
 }
 preflight() {
+ if [[ $ACTION == ssh-key-import ]]; then platform; secure_paths; key_target; return; fi
  platform; secure_paths; discover
- if [[ $ACTION == fail2ban-* ]]; then
-  [[ -z $BACKEND_REQUEST ]] || die '--backend is not used for Fail2ban / Fail2ban操作无需防火墙后端'
+ if [[ $ACTION == fail2ban-* || $ACTION == ssh-key-only ]]; then
+  [[ -z $BACKEND_REQUEST ]] || die '--backend is not used for this action / 此操作不接受防火墙后端'
   BACKEND=none
  else
   detect_backend; backend_preflight
@@ -212,8 +244,13 @@ preflight() {
    os fail2ban-client -t >/dev/null || die 'Fix Fail2ban configuration before changing SSH ports / 请先修复Fail2ban配置再修改SSH端口'
   fi
  fi
+ if [[ $ACTION == ssh-key-only || $ACTION == ssh-close-port ]]; then ssh_harden_preflight; fi
  F2B_INSTALL=0
  if [[ $ACTION == fail2ban-* ]]; then
+  if [[ $ACTION == fail2ban-enable || $ACTION == fail2ban-restart ]]; then
+   local status; status=$(os systemctl is-enabled fail2ban 2>/dev/null || true)
+   [[ $status != masked* ]] || die 'Fail2ban was masked by administrator / Fail2ban已被管理员屏蔽，请先检查'
+  fi
   if has fail2ban-client; then
    os fail2ban-client -t >/dev/null || die 'existing Fail2ban configuration invalid / 已有Fail2ban配置无效，请先修复'
   elif [[ $ACTION == fail2ban-enable ]]; then
@@ -227,6 +264,13 @@ preflight() {
   if [[ $ACTION == fail2ban-unban ]]; then
    os fail2ban-client status server-guard-sshd >/dev/null || die 'SSH jail is not running / SSH防护未运行'
   fi
+ fi
+ if [[ $ACTION == fail2ban-enable ]] || { [[ $ACTION == ssh-port || $ACTION == ssh-close-port ]] && [[ $(fail2ban_value enabled) == true ]]; }; then
+  fail2ban_default_action >/dev/null
+ fi
+ if [[ $ACTION == fail2ban-enable && $F2B_INCREMENT == true ]] && has fail2ban-client; then
+  local dump; dump=$(os fail2ban-client -d) || die 'Cannot inspect Fail2ban database configuration'
+  ! grep -Eq "'dbfile',[[:space:]]*(None|'None'|':memory:')" <<< "$dump" || die 'Incremental bans require a persistent Fail2ban database / 递增封禁需要持久数据库'
  fi
  [[ $ACTION != firewall-allow || -n $PORT ]] || die '--port required'
 }
@@ -296,7 +340,7 @@ list_backups() {
   fi
   action=$(sed -n '1p' "$saved/meta"); backend=$(sed -n '2p' "$saved/meta")
   # Do not render arbitrary backup metadata as terminal text.
-  case $action in firewall-start|firewall-restart|firewall-allow|firewall-edit|firewall-delete|firewall-clear|firewall-disable|ssh-port|fail2ban-enable|fail2ban-disable|fail2ban-restart|fail2ban-unban|fail2ban-whitelist) :;; *) action=unknown;; esac
+  case $action in ssh-key-import|firewall-start|firewall-restart|firewall-allow|firewall-edit|firewall-delete|firewall-clear|firewall-disable|ssh-port|ssh-key-only|ssh-close-port|fail2ban-enable|fail2ban-disable|fail2ban-restart|fail2ban-unban|fail2ban-whitelist) :;; *) action=unknown;; esac
   case $backend in nftables|iptables|ufw|firewalld|none) :;; *) backend=unknown;; esac
   status=saved
   if [[ -f $STATE/audit.log ]]; then
@@ -380,7 +424,7 @@ apply_change() (
  if ((F2B_INSTALL)); then install_fail2ban; preflight; fi
  ID=$(date -u +%Y%m%d%H%M%S)-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
  TX=$STATE/transactions/$ID; mkdir "$TX"
- printf '%s\n%s\n%s\n%s\nschema-4\n' "$ACTION" "$BACKEND" "$PORT" "$SSH_CONNECTION" > "$TX/meta"
+ printf '%s\n%s\n%s\n%s\nschema-4\n' "$ACTION" "$BACKEND" "$PORT" "${SSH_CONNECTION:-}" > "$TX/meta"
  printf '%s\n' "$FAMILY" > "$TX/family"
  operation_failed() {
   local rc=$?
@@ -426,6 +470,7 @@ reload_ssh() {
  if [[ -n $SSH_SOCKET ]]; then
   say 'Switching socket activation to the SSH service; existing session processes are retained.' '正在从socket激活切换为SSH服务监听，保留现有会话进程。' warning
   os systemctl disable --now "$SSH_SOCKET"
+  os systemctl disable --runtime --now "$SSH_SOCKET"
   os systemctl enable "$SSH_SERVICE"
   os systemctl restart "$SSH_SERVICE"
  elif os systemctl is-active --quiet ssh; then os systemctl reload ssh
@@ -450,19 +495,229 @@ ssh_verify_listener() {
  done
  die "SSH did not listen on TCP $PORT / SSH新端口未监听，请保留当前连接检查"
 }
+# Sensitive SSH changes require evidence from this process's live SSH ancestry,
+# not an environment variable or a user-entered acknowledgement alone.
+ssh_login_proof() {
+ local pid=$$ comm parent records match depth
+ SSH_LOGIN_USER='' SSH_LOGIN_FINGERPRINT=''
+ for ((depth=0; depth<64 && pid>1; depth++)); do
+  comm=$(os ps -p "$pid" -o comm=) || die 'Cannot inspect SSH ancestry / 无法检查SSH会话进程'
+  comm=${comm//[[:space:]]/}
+  if [[ $comm == sshd || $comm == sshd-session ]]; then
+   records=$(os journalctl -b --since '5 minutes ago' --no-pager -o cat "_PID=$pid") || die 'Cannot read SSH authentication journal / 无法读取SSH认证日志'
+   match=$(awk -v ip="$CLIENT" -v port="$CLIENT_PORT" -v action="$ACTION" '
+    $1=="Accepted" && $3=="for" && $5=="from" && $6==ip && $7=="port" && $8==port && $9 ~ /^ssh2:?$/ {
+     if (action=="ssh-key-only") {
+      if ($2=="publickey" && $10 ~ /^(ED25519|RSA|ECDSA)$/ && $11 ~ /^SHA256:[A-Za-z0-9+\/]+$/) print $4, $11
+     } else if ($2 ~ /^(publickey|password|keyboard-interactive\/pam)$/) print $4, "-"
+    }' <<< "$records")
+   if [[ -n $match && $match != *$'\n'* ]]; then
+    read -r SSH_LOGIN_USER SSH_LOGIN_FINGERPRINT <<< "$match"
+    [[ $SSH_LOGIN_USER =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*\$?$ ]] || die 'Unsupported SSH account name / 不支持此SSH用户名'
+    return 0
+   fi
+  fi
+  parent=$(os ps -p "$pid" -o ppid=) || die 'Cannot inspect SSH parent / 无法检查SSH父进程'
+  parent=${parent//[[:space:]]/}
+  [[ $parent =~ ^[0-9]+$ && $parent != "$pid" ]] || die 'Invalid SSH ancestry / SSH进程链无效'
+  pid=$parent
+ done
+ die 'Open a NEW direct SSH connection within five minutes (public key required for key-only), then run this action there; journal evidence is required. Do not use tmux/screen or a reused multiplexed connection. / 请在5分钟内新建独立SSH连接后执行；仅密钥操作必须用公钥登录，需有journal认证记录。勿使用tmux/screen或复用旧连接。'
+}
+ssh_scan_config() {
+ # Read-only traversal. Refuse Match rather than silently leaving an exception
+ # that re-enables passwords; never rewrite administrator Include files.
+ local file=$1 depth=${2:-0} line keyword pattern included
+ local -a words
+ ((depth < 16)) || die 'SSH Include cycle/depth refused / SSH Include嵌套过深或循环'
+ [[ -f $file && -r $file ]] || die 'Unreadable SSH configuration / SSH配置不可读'
+ while IFS= read -r line || [[ -n $line ]]; do
+  line=${line%%#*}; line=${line/=/ }
+  read -r -a words <<< "$line"; ((${#words[@]})) || continue
+  keyword=${words[0],,}
+  [[ $keyword != match ]] || die 'Match configuration needs manual review before key-only mode / 存在Match条件配置，请人工整理后再启用仅密钥登录'
+  [[ $keyword == include ]] || continue
+  for pattern in "${words[@]:1}"; do
+   [[ $pattern != *[\"\'\\]* ]] || die 'Quoted/escaped SSH Include is unsupported / 暂不支持引号或转义的SSH Include路径'
+   [[ $pattern == /* ]] || pattern=/etc/ssh/$pattern
+   while IFS= read -r included; do ssh_scan_config "$included" "$((depth+1))"; done < <(compgen -G "$ROOT$pattern" || true)
+  done
+ done < "$file"
+}
+ssh_effective() {
+ os sshd -T -f "$1" -C "user=$SSH_LOGIN_USER,addr=$CLIENT,host=$CLIENT,laddr=$SERVER,lport=$SESSION_PORT"
+}
+ssh_key_still_authorized() {
+ local effective=$1 account name password uid gid gecos homedir shell paths path entry info owner mode fingerprints found=0
+ account=$(os getent passwd "$SSH_LOGIN_USER") || die 'SSH account not found / SSH用户不存在'
+ IFS=: read -r name password uid gid gecos homedir shell <<< "$account"
+ [[ $name == "$SSH_LOGIN_USER" && $uid =~ ^[0-9]+$ && $homedir == /* ]] || die 'Unsupported SSH account / SSH用户信息无效'
+ paths=$(awk '$1=="authorizedkeysfile" {$1=""; sub(/^ /,""); print}' <<< "$effective")
+ [[ -n $paths && $paths != none ]] || die 'A local authorized_keys file is required / 需要本地authorized_keys文件'
+ for path in $paths; do
+  path=${path//%h/$homedir}; path=${path//%u/$name}; path=${path//%U/$uid}
+  [[ $path != *%* ]] || die 'Unsupported AuthorizedKeysFile token / 不支持此公钥路径占位符'
+  [[ $path == /* ]] || path=$homedir/$path
+  path=$ROOT$path
+  [[ -f $path ]] || continue
+  [[ $(realpath -e -- "$path") == "$path" ]] || die 'Symlink/noncanonical key path refused / 公钥路径不可为符号链接或非规范路径'
+  entry=$path
+  while [[ $entry != "${ROOT:-/}" ]]; do
+   info=$(os stat -c '%u %a' -- "$entry") || die 'Cannot check key permissions / 无法检查公钥权限'
+   read -r owner mode <<< "$info"
+   [[ ($owner == 0 || $owner == "$uid") && $mode =~ ^[0-7]{3,4}$ ]] && (( (8#$mode & 0022) == 0 )) || die 'Unsafe authorized_keys ownership/permissions / 公钥或上级目录的属主、写入权限不安全'
+   entry=${entry%/*}; [[ -n $entry ]] || entry=/
+  done
+  fingerprints=$(os ssh-keygen -l -E sha256 -f "$path") || die 'Cannot validate authorized_keys / 无法校验公钥文件'
+  if awk -v fp="$SSH_LOGIN_FINGERPRINT" '$2==fp {found=1} END {exit !found}' <<< "$fingerprints"; then found=1; fi
+ done
+ ((found)) || die 'The key used for this login is no longer in authorized_keys / 当前登录使用的公钥不在有效authorized_keys文件中'
+}
+ssh_harden_candidate() {
+ if [[ $ACTION == ssh-key-only ]]; then
+  printf '%s\n' '# VPS Guard: public key authentication only' 'AuthenticationMethods publickey' 'PubkeyAuthentication yes' 'PasswordAuthentication no' 'KbdInteractiveAuthentication no' 'ChallengeResponseAuthentication no'
+  # No Match blocks are supported by this action, including in Include files.
+  awk 'tolower($0) ~ /^[[:space:]]*(authenticationmethods|pubkeyauthentication|passwordauthentication|kbdinteractiveauthentication|challengeresponseauthentication)([[:space:]]|=)/ {next} $0=="# VPS Guard: public key authentication only" {next} {print}' "$ROOT/etc/ssh/sshd_config"
+ else
+  local p
+  for p in "${PORTS[@]}"; do printf 'Port %s\n' "$p"; done
+  awk 'tolower($0) ~ /^[[:space:]]*match[[:space:]]/ {matched=1} !matched && tolower($0) ~ /^[[:space:]]*port([[:space:]]|=)/ {next} {print}' "$ROOT/etc/ssh/sshd_config"
+ fi
+}
+ssh_harden_preflight() {
+ local service pid command effective candidate p rootpolicy enforcement
+ [[ $SCOPE == owned && -z $BACKEND_REQUEST ]] || die 'SSH hardening takes no scope/backend override / SSH加固不接受scope/backend覆盖'
+ enforcement=$(se_mode && printf '%s' "$SE_MODE") || die 'Cannot determine SELinux mode / 无法判断SELinux状态'
+ SSH_METADATA_FORMAT='%u:%g:%a'
+ [[ $enforcement == Disabled ]] || SSH_METADATA_FORMAT+=':%C'
+ ssh_service_preflight
+ [[ -z $SSH_SOCKET ]] || die 'Use menu 9 to migrate socket activation first / 请先通过菜单9切换SSH socket激活模式'
+ SSH_SERVICE=''
+ for service in ssh sshd; do
+  if os systemctl is-active --quiet "$service"; then SSH_SERVICE=$service; break; fi
+ done
+ [[ -n $SSH_SERVICE ]] || die 'No active SSH service / 未找到运行中的SSH服务'
+ pid=$(os systemctl show -p MainPID --value "$SSH_SERVICE")
+ [[ $pid =~ ^[1-9][0-9]*$ ]] || die 'Cannot identify SSH service / 无法识别SSH服务进程'
+ command=$(os ps -ww -p "$pid" -o args=) || die 'Cannot inspect SSH invocation / 无法检查SSH启动参数'
+ [[ $command == *sshd* && ! $command =~ (^|[[:space:]])-[^[:space:]]*[fop] ]] || die 'Custom SSH -f/-o/-p options require manual review / 自定义SSH启动配置或端口参数需人工处理'
+ ssh_login_proof
+ if [[ $ACTION == ssh-key-only ]]; then
+  ssh_scan_config "$ROOT/etc/ssh/sshd_config"
+  effective=$(ssh_effective "$ROOT/etc/ssh/sshd_config") || die 'Cannot evaluate SSH authentication / 无法读取SSH认证配置'
+  rootpolicy=$(awk '$1=="permitrootlogin" {print $2}' <<< "$effective")
+  [[ $SSH_LOGIN_USER != root || $rootpolicy == yes || $rootpolicy == prohibit-password || $rootpolicy == without-password ]] || die 'Root key login is restricted by existing policy / 现有配置限制root密钥登录'
+  ssh_key_still_authorized "$effective"
+ else
+  [[ -n $PORT && $PORT != "$SESSION_PORT" ]] || die 'Cannot close the current SSH port; connect through the new port first / 不可关闭当前连接端口，请先从新端口登录'
+  protected_port "$PORT" || die 'The old port is not an identified SSH port / 旧端口不是已识别的SSH端口'
+  local -a retained=()
+  for p in "${PORTS[@]}"; do [[ $p == "$PORT" ]] || retained+=("$p"); done
+  PORTS=("${retained[@]}"); PROTECTED_PORTS=("${retained[@]}")
+  SSH_REMOVE_OWNED=0
+  if backend_port_owned "$PORT"; then SSH_REMOVE_OWNED=1; fi
+  if [[ -f $ROOT/etc/fail2ban/jail.d/server-guard.local ]]; then
+   need fail2ban-client fail2ban fail2ban-server
+   os fail2ban-client -t >/dev/null || die 'Fix Fail2ban configuration first / 请先修复Fail2ban配置'
+  fi
+ fi
+ candidate=$(ssh_harden_candidate)
+ os sshd -t -f /dev/stdin <<< "$candidate" || die 'Candidate SSH configuration invalid / 候选SSH配置无效'
+ effective=$(ssh_effective /dev/stdin <<< "$candidate") || die 'Cannot evaluate candidate SSH configuration / 无法核对候选SSH配置'
+ awk -v server="$SERVER" -v port="$SESSION_PORT" '
+  $1=="listenaddress" {
+   endpoint=$2; sub(/^.*:/,"",endpoint); if(endpoint!=port) next
+   address=$2; sub(/:[^:]*$/,"",address); gsub(/[\[\]]/,"",address)
+   if(address==server || (index(server,":")==0 && address=="0.0.0.0") || (index(server,":")>0 && address=="::")) found=1
+  } END {exit !found}' <<< "$effective" || die 'Candidate would lose the current SSH address/port / 候选配置不会监听当前SSH地址和端口'
+ if [[ $ACTION == ssh-key-only ]]; then
+  for p in 'authenticationmethods publickey' 'pubkeyauthentication yes' 'passwordauthentication no' 'kbdinteractiveauthentication no'; do
+   grep -qx "$p" <<< "$effective" || die 'Key-only configuration was overridden / 仅密钥配置被其他设置覆盖'
+  done
+ else
+  ! awk -v p="$PORT" '$1=="port" && $2==p {found=1} $1=="listenaddress" && $2 ~ (":" p "$") {found=1} END {exit !found}' <<< "$effective" || die 'Old port remains in Include/ListenAddress configuration; edit it manually first / Include或ListenAddress仍指定旧端口，请先人工整理'
+  grep -qx "port $SESSION_PORT" <<< "$effective" || die 'Candidate loses current SSH port / 候选配置缺少当前连接端口'
+ fi
+ SSH_CANDIDATE=$candidate
+}
+ssh_harden_apply() {
+ # Preflight ran again under the operation lock. No restart/socket conversion:
+ # reload preserves established sessions. Prepare on the same filesystem with
+ # the existing metadata, then rename; never truncate the live config in place.
+ local staged original_metadata staged_metadata
+ printf '%s\n' "$SSH_CANDIDATE" > "$TX/sshd.new"
+ os sshd -t -f "$TX/sshd.new"
+ staged=$(mktemp "$ROOT/etc/ssh/.server-guard.XXXXXXXX")
+ if ! cp --preserve=all -- "$ROOT/etc/ssh/sshd_config" "$staged" ||
+    ! cat "$TX/sshd.new" > "$staged" || ! os sshd -t -f "$staged" ||
+    ! original_metadata=$(stat -c "$SSH_METADATA_FORMAT" "$ROOT/etc/ssh/sshd_config") ||
+    ! staged_metadata=$(stat -c "$SSH_METADATA_FORMAT" "$staged") ||
+    [[ $original_metadata != "$staged_metadata" ]] ||
+    ! mv -f -- "$staged" "$ROOT/etc/ssh/sshd_config"; then
+  rm -f -- "$staged"
+  die 'Cannot install validated SSH configuration / 无法写入已校验的SSH配置'
+ fi
+ os systemctl reload "$SSH_SERVICE"
+ ( PORT=$SESSION_PORT; ssh_verify_listener )
+ if [[ $ACTION == ssh-close-port ]]; then
+  local output localaddr rest attempt closed=0
+  for attempt in {1..5}; do
+   output=$(os ss -H -ltnp) || die 'Cannot verify closed port / 无法核对旧端口'
+   closed=1
+   while read -r _ _ _ localaddr rest; do
+    if [[ ${localaddr##*:} == "$PORT" ]]; then closed=0; fi
+   done <<< "$output"
+   ((closed)) && break
+   sleep 1
+  done
+  ((closed)) || die 'Old TCP port still listening; firewall was not removed / 旧TCP端口仍有监听，尚未删除防火墙放行'
+  if ((SSH_REMOVE_OWNED)); then ( ACTION=firewall-delete; backend_change );
+  else say 'No consistently tool-owned rule to remove; external firewall/security-group rules remain.' '旧端口没有可安全删除的完整自有规则；外部防火墙及云安全组规则保持原样。' warning; fi
+  # The firewall write uses the pre-operation snapshot; finish it before
+  # rebuilding Fail2ban actions or it would restore their stale port rules.
+  fail2ban_sync_ssh
+  say 'Old SSH listener closed; current SSH port retained.' '旧SSH监听已关闭，保留当前SSH端口。' success
+ else
+  say 'Public-key-only authentication enabled. Keep this session and verify another fresh login.' '已启用仅公钥认证；请保留当前连接，再验证一次全新登录。' success
+ fi
+}
 fail2ban_value() {
  local key=$1 file=$ROOT/etc/fail2ban/jail.d/server-guard.local
  [[ -f $file ]] || return 0
  awk -v key="$key" '
+  function clean(part) {sub(/[[:space:]]+;.*$/,"",part); sub(/[[:space:]]*$/,"",part); return part}
+  function emit() {
+   if(!selected)return
+   sub(/^[[:space:]]*/,"",value)
+   sub(/[[:space:]]*$/,"",value)
+   if(key=="enabled") {value=tolower(value); if(value ~ /^(1|yes|on)$/)value="true"; if(value ~ /^(0|no|off)$/)value="false"}
+   print value; selected=0
+  }
+  /^[[:space:]]*([#;]|$)/ {next}
+  {
+   match($0,/^[[:space:]]*/); indent=RLENGTH
+   if(selected && indent>option_indent) {part=$0; sub(/^[[:space:]]*/,"",part); value=value " " clean(part); next}
+   emit()
+  }
   /^[[:space:]]*\[/ {section=$0; sub(/^[[:space:]]*/,"",section); sub(/\].*$/,"]",section); own=(section=="[server-guard-sshd]")}
-  own && /^[[:space:]]*[^#;][^=]*=/ {name=$0; sub(/=.*/,"",name); gsub(/[[:space:]]/,"",name); if(name==key){value=$0; sub(/^[^=]*=[[:space:]]*/,"",value); print value}}
+  own && /^[[:space:]]*[^#;][^=]*=/ {name=$0; sub(/=.*/,"",name); gsub(/[[:space:]]/,"",name); if(name==key){value=$0; sub(/^[^=]*=[[:space:]]*/,"",value); value=clean(value); selected=1; option_indent=indent}}
+  END {emit()}
  ' "$file"
 }
+fail2ban_default_action() {
+ # Preserve explicit administrator actions; otherwise avoid distro defaults whose
+ # executable may be absent even though fail2ban-client -t and jail status pass.
+ [[ -z $(fail2ban_value action) && -z $(fail2ban_value banaction) ]] || return 0
+ if has nft; then printf '%s\n' nftables-multiport
+ elif has iptables && has ip6tables; then printf '%s\n' iptables-multiport
+ else die 'No usable Fail2ban ban command; install nftables or both iptables/ip6tables first / 缺少可用的封禁命令，请先安装nftables或iptables/ip6tables'; fi
+}
 fail2ban_update() {
- local mode=$1 file=$ROOT/etc/fail2ban/jail.d/server-guard.local enabled ignore key value
+ local mode=$1 file=$ROOT/etc/fail2ban/jail.d/server-guard.local enabled ignore key value default_action=''
  mkdir -p "${file%/*}"
  enabled=$(fail2ban_value enabled); enabled=${enabled:-false}; enabled=${enabled,,}
  case $mode in enable) enabled=true;; disable) enabled=false;; esac
+ if [[ $enabled == true ]]; then default_action=$(fail2ban_default_action); fi
  ignore=$(fail2ban_value ignoreip)
  ignore="${ignore:+$ignore }127.0.0.1/8 ::1 $CLIENT"
  [[ $mode != whitelist ]] || ignore+=" $TARGET_IP"
@@ -470,21 +725,50 @@ fail2ban_update() {
  if [[ -f $file ]]; then
   # Preserve other sections and every unknown setting in the tool jail.
   awk '/^[[:space:]]*\[/ {section=$0; sub(/^[[:space:]]*/,"",section); sub(/\].*$/,"]",section); own=(section=="[server-guard-sshd]")} !own' "$file" > "$TX/fail2ban.new"
-  awk '/^[[:space:]]*\[/ {section=$0; sub(/^[[:space:]]*/,"",section); sub(/\].*$/,"]",section); own=(section=="[server-guard-sshd]"); next} own && $0 !~ /^[[:space:]]*(filter|backend|enabled|port|ignoreip)[[:space:]]*=/' "$file" > "$TX/fail2ban.policy"
+  awk '
+   /^[[:space:]]*\[/ {section=$0; sub(/^[[:space:]]*/,"",section); sub(/\].*$/,"]",section); own=(section=="[server-guard-sshd]"); skip=0; next}
+   !own {next}
+   /^[[:space:]]*([#;]|$)/ {print; next}
+   {
+    match($0,/^[[:space:]]*/); indent=RLENGTH
+    if(skip && indent>option_indent)next
+    skip=0
+    if($0 ~ /^[[:space:]]*(filter|backend|enabled|port|ignoreip)[[:space:]]*=/) {skip=1; option_indent=indent; next}
+    print
+   }
+  ' "$file" > "$TX/fail2ban.policy"
  else : > "$TX/fail2ban.new"; : > "$TX/fail2ban.policy"; fi
  {
   printf '\n[server-guard-sshd]\nfilter = sshd\nbackend = systemd\nenabled = %s\n' "$enabled"
   printf 'port = %s\nignoreip = %s\n' "$(IFS=,; echo "${PORTS[*]}")" "$ignore"
   cat "$TX/fail2ban.policy"
+  [[ -z $default_action ]] || printf 'banaction = %s\n' "$default_action"
  } >> "$TX/fail2ban.new"
- for key in maxretry findtime bantime; do
-  case $key in maxretry) value=$F2B_MAXRETRY;; findtime) value=$F2B_FINDTIME;; bantime) value=$F2B_BANTIME;; esac
-  if [[ -z $value && $mode == enable ]] && ! grep -Eq "^[[:space:]]*$key[[:space:]]*=" "$TX/fail2ban.policy"; then
+ for key in maxretry findtime bantime bantime.increment bantime.factor bantime.maxtime; do
+  case $key in
+   maxretry) value=$F2B_MAXRETRY;; findtime) value=$F2B_FINDTIME;; bantime) value=$F2B_BANTIME;;
+   bantime.increment) value=${F2B_INCREMENT:-};;
+   bantime.factor) value=${F2B_FACTOR:-}; [[ -n $value || ${F2B_INCREMENT:-} != true || -n $(fail2ban_value "$key") ]] || value=1;;
+   bantime.maxtime) value=${F2B_MAXTIME:-}; [[ -n $value || ${F2B_INCREMENT:-} != true || -n $(fail2ban_value "$key") ]] || value=604800;;
+  esac
+  local pattern=${key//./\\.}
+  if [[ -z $value && $mode == enable ]] && ! grep -Eq "^[[:space:]]*$pattern[[:space:]]*=" "$TX/fail2ban.policy"; then
    case $key in maxretry) value=5;; findtime) value=600;; bantime) value=3600;; esac
   fi
   if [[ -n $value ]]; then
    # The appended jail is last; remove only its previous value.
-   awk -v key="$key" '/^[[:space:]]*\[/ {section=$0; sub(/^[[:space:]]*/,"",section); sub(/\].*$/,"]",section); own=(section=="[server-guard-sshd]")} own && $0 ~ ("^[[:space:]]*" key "[[:space:]]*=") {next} {print}' "$TX/fail2ban.new" > "$TX/fail2ban.edit"
+   awk -v key="$key" '
+    /^[[:space:]]*\[/ {section=$0; sub(/^[[:space:]]*/,"",section); sub(/\].*$/,"]",section); own=(section=="[server-guard-sshd]"); skip=0}
+    /^[[:space:]]*([#;]|$)/ {print; next}
+    {
+     match($0,/^[[:space:]]*/); indent=RLENGTH
+     if(skip && indent>option_indent)next
+     skip=0
+     option=$0; sub(/=.*/,"",option); gsub(/[[:space:]]/,"",option)
+     if(own && index($0,"=") && option==key) {skip=1; option_indent=indent; next}
+     print
+    }
+   ' "$TX/fail2ban.new" > "$TX/fail2ban.edit"
    mv "$TX/fail2ban.edit" "$TX/fail2ban.new"
    printf '%s = %s\n' "$key" "$value" >> "$TX/fail2ban.new"
   fi
@@ -503,25 +787,27 @@ fail2ban_ready() {
 fail2ban_sync_ssh() {
  local file=$ROOT/etc/fail2ban/jail.d/server-guard.local
  if [[ ! -f $file ]]; then
-  say 'Tool Fail2ban jail is not configured; enable it from main menu 10. Check other SSH jails separately.' '尚未配置本工具Fail2ban防护；可用主菜单10启用，其他jail请自行检查端口。' warning
+  say 'Tool Fail2ban jail is not configured; enable it from main menu 12. Check other SSH jails separately.' '尚未配置本工具Fail2ban防护；可用主菜单12启用，其他jail请自行检查端口。' warning
   return 0
  fi
  say 'Synchronizing Fail2ban SSH ports.' '正在同步Fail2ban SSH防护端口。'
  fail2ban_update sync
  if os systemctl is-active --quiet fail2ban && [[ $(fail2ban_value enabled) == true ]]; then
-  os fail2ban-client reload server-guard-sshd
+  # A plain reload can update the reported port without rebuilding existing
+  # action rules. Restart only this jail, retaining unexpired persistent bans.
+  os fail2ban-client reload --restart server-guard-sshd
   [[ $(fail2ban_value enabled) != true ]] || fail2ban_ready
  else say 'Fail2ban port configuration saved; protection activation is unchanged.' 'Fail2ban端口已保存，保留原防护启停状态。' warning; fi
 }
 fail2ban_status() {
- if ! has fail2ban-client; then say 'Fail2ban: not installed. Use main menu 10 to install and enable protection.' 'Fail2ban：未安装，可在主菜单10安装并启用防护。' warning; return 0; fi
+ if ! has fail2ban-client; then say 'Fail2ban: not installed. Use main menu 12 to install and enable protection.' 'Fail2ban：未安装，可在主菜单12安装并启用防护。' warning; return 0; fi
  if ! os systemctl is-active --quiet fail2ban; then say 'Fail2ban: service stopped.' 'Fail2ban：服务未运行。' warning; return 0; fi
  say 'Fail2ban: service active.' 'Fail2ban：服务运行中。' success
  if os fail2ban-client status server-guard-sshd; then
   say 'Tool SSH jail is running.' '本工具 jail 运行中。' success
   local key value
-  for key in port maxretry findtime bantime ignoreip; do value=$(fail2ban_value "$key"); ui_printf info '%s = %s\n' "$key" "${value:-inherit}"; done
- else say 'This tool SSH jail is not running. Enable it from main menu 10.' '本工具SSH防护未运行，可在主菜单10启用。' warning; fi
+  for key in port maxretry findtime bantime bantime.increment bantime.factor bantime.maxtime ignoreip; do value=$(fail2ban_value "$key"); ui_printf info '%s = %s\n' "$key" "${value:-inherit}"; done
+ else say 'This tool SSH jail is not running. Enable it from main menu 12.' '本工具SSH防护未运行，可在主菜单12启用。' warning; fi
 }
 fail2ban_logs() {
  need journalctl systemd systemd
@@ -532,6 +818,8 @@ fail2ban_logs() {
  fi
 }
 mutate() {
+ if [[ $ACTION == ssh-key-import ]]; then key_install; return; fi
+ if [[ $ACTION == ssh-key-only || $ACTION == ssh-close-port ]]; then ssh_harden_apply; return; fi
  if [[ $ACTION == ssh-port ]]; then
   local p
   {
@@ -559,9 +847,11 @@ mutate() {
    fail2ban_update "${ACTION#fail2ban-}"
    if [[ $ACTION == fail2ban-enable ]]; then
     os systemctl enable fail2ban
-    os systemctl reload-or-restart fail2ban
+    if os systemctl is-active --quiet fail2ban; then
+     os fail2ban-client reload --restart --if-exists server-guard-sshd
+    else os systemctl start fail2ban; fi
     fail2ban_ready
-   elif os systemctl is-active --quiet fail2ban; then os fail2ban-client reload; fi;;
+   elif os systemctl is-active --quiet fail2ban; then os fail2ban-client reload --if-exists server-guard-sshd; fi;;
   fail2ban-restart)
    os systemctl restart fail2ban
    [[ $(fail2ban_value enabled) != true ]] || fail2ban_ready;;
@@ -574,6 +864,138 @@ mutate() {
    fi;;
  esac
 }
+key_target() {
+ local account name password gecos homedir shell effective paths path found=0 entry owner mode
+ account=$(os getent passwd "$KEY_USER") || die 'Target account not found / 目标账户不存在'
+ IFS=: read -r name password KEY_UID KEY_GID gecos homedir shell <<< "$account"
+ [[ $name == "$KEY_USER" && $KEY_UID =~ ^[0-9]+$ && $KEY_GID =~ ^[0-9]+$ && $homedir == /* && $homedir != / && $account != *$'\n'* ]] || die 'Invalid target account'
+ need ssh-keygen openssh-client openssh-clients
+ # Imports require an unambiguous global local-file authorization path.
+ [[ $ACTION != ssh-key-import ]] || ssh_scan_config "$ROOT/etc/ssh/sshd_config"
+ effective=$(os sshd -T -f "$ROOT/etc/ssh/sshd_config") || die 'Cannot read SSH configuration'
+ paths=$(awk '$1=="authorizedkeysfile" {$1=""; print}' <<< "$effective")
+ KEY_DIR=$ROOT$homedir/.ssh; KEY_TARGET=$KEY_DIR/authorized_keys
+ for path in $paths; do
+  path=${path//%h/$homedir}; path=${path//%u/$name}; path=${path//%U/$KEY_UID}
+  [[ $path == /* ]] || path=$homedir/$path
+  [[ $path != "$homedir/.ssh/authorized_keys" ]] || found=1
+ done
+ ((found)) || die 'The account standard authorized_keys path is not enabled in SSH configuration / SSH未启用该账户的标准公钥路径'
+ if [[ $ACTION == ssh-key-import ]]; then
+  se_mode
+  [[ $SE_MODE == Disabled ]] || need restorecon policycoreutils policycoreutils
+ fi
+ [[ -d $ROOT$homedir && ! -L $ROOT$homedir ]] || die 'Account homedir directory is missing or linked'
+ [[ ! -e $KEY_DIR || -d $KEY_DIR ]] && [[ ! -e $KEY_TARGET || -f $KEY_TARGET ]] || die 'Public key target must be a directory and regular file'
+ for entry in "$ROOT$homedir" "$KEY_DIR" "$KEY_TARGET"; do
+  [[ ! -L $entry ]] || die 'Linked public key path refused'
+  [[ -e $entry ]] || continue
+  [[ $(realpath -e -- "$entry") == "$entry" ]] || die 'Noncanonical public key path refused'
+  while [[ $entry != "${ROOT:-/}" ]]; do
+   read -r owner mode <<< "$(stat -c '%u %a' -- "$entry")"
+   [[ ($owner == 0 || $owner == "$KEY_UID") && $mode =~ ^[0-7]{3,4}$ ]] && (((8#$mode & 8#022)==0)) || die 'Unsafe public key path ownership or permissions / 公钥路径属主或权限不安全'
+   entry=${entry%/*}; [[ -n $entry ]] || entry=/
+  done
+ done
+ BACKEND=none
+ CONFIG_PATHS=(etc/ssh/sshd_config "${KEY_TARGET#"$ROOT"/}")
+}
+key_fingerprints() {
+ local file=$1 line result number=0
+ while IFS= read -r line || [[ -n $line ]]; do
+  number=$((number+1))
+  [[ $line =~ ^[[:space:]]*(#|$) ]] && continue
+  printf '%s\n' "$line" > "$KEY_WORK/line"
+  if result=$(os ssh-keygen -l -E sha256 -f "$KEY_WORK/line" 2>/dev/null); then
+   printf 'line=%s %s\n' "$number" "$result" | tr -d '\000-\010\013-\037\177'
+  else ui_printf warning 'line=%s invalid public key / 无效公钥行\n' "$number"; fi
+ done < "$file"
+}
+key_prepare() {
+ local url=$KEY_URL line type data rest fingerprint count=0
+ if [[ -n $KEY_GITHUB ]]; then url=https://github.com/$KEY_GITHUB.keys; fi
+ if [[ -n $KEY_FILE ]]; then
+  [[ -f $KEY_FILE && -r $KEY_FILE ]] || die 'Cannot read public key source file'
+  [[ $(stat -c %s -- "$KEY_FILE") -le 262144 ]] || die 'Public key source is too large'
+  cp -- "$KEY_FILE" "$KEY_WORK/source"
+ else
+  need curl curl curl
+  os curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 45 --max-filesize 262144 --output "$KEY_WORK/source" -- "$url" || die 'Public key download failed / 公钥下载失败'
+ fi
+ [[ $(stat -c %s "$KEY_WORK/source") -le 262144 ]] || die 'Public key source is too large'
+ LC_ALL=C tr -d '\000-\010\013\014\016-\037\177' < "$KEY_WORK/source" > "$KEY_WORK/text"
+ cmp -s "$KEY_WORK/source" "$KEY_WORK/text" || die 'Control characters in public key source'
+ KEY_SOURCE_HASH=$(sha256sum "$KEY_WORK/source"); KEY_SOURCE_HASH=${KEY_SOURCE_HASH%% *}
+ [[ -z $KEY_DIGEST || $KEY_DIGEST == "$KEY_SOURCE_HASH" ]] || die 'Public key source changed since preview / 公钥来源在预览后发生变化，请重新预览'
+ : > "$KEY_WORK/validated"
+ : > "$KEY_WORK/fingerprints"
+ while IFS= read -r line || [[ -n $line ]]; do
+  line=${line%$'\r'}
+  [[ $line =~ ^[[:space:]]*(#|$) ]] && continue
+  [[ ! ${line//$'\t'/} =~ [[:cntrl:]] ]] || die 'Control characters in public key source'
+  read -r type data rest <<< "$line"
+  case $type in ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|sk-ssh-ed25519@openssh.com|sk-ecdsa-sha2-nistp256@openssh.com) :;; *) die 'Import plain public keys without options or certificates / 请导入无选项前缀的普通公钥，不能导入私钥或证书';; esac
+  printf '%s\n' "$line" > "$KEY_WORK/line"
+  fingerprint=$(os ssh-keygen -l -E sha256 -f "$KEY_WORK/line") || die 'Invalid public key in source / 来源包含无效公钥，未导入'
+  [[ $fingerprint != *$'\n'* ]] || die 'Expected one public key per line'
+  fingerprint=$(awk '{print $2}' <<< "$fingerprint")
+  if ! grep -Fxq "$fingerprint" "$KEY_WORK/fingerprints"; then
+   printf '%s\n' "$fingerprint" >> "$KEY_WORK/fingerprints"
+   printf '%s\n' "$line" >> "$KEY_WORK/validated"
+   count=$((count+1))
+  fi
+ done < "$KEY_WORK/source"
+ ((count)) || die 'No valid public keys in source / 来源没有有效公钥'
+ ui_printf info 'user=%s target=%s keys=%s\nkey-source-sha256=%s\n' "$KEY_USER" "${KEY_TARGET#"$ROOT"}" "$count" "$KEY_SOURCE_HASH"
+ key_fingerprints "$KEY_WORK/validated"
+}
+key_install() (
+ local candidate='' fingerprint line added=0
+ trap '[[ -z $candidate ]] || rm -f -- "$candidate"' EXIT
+ : > "$KEY_WORK/existing"
+ if [[ -f $KEY_TARGET ]]; then
+  os ssh-keygen -l -E sha256 -f "$KEY_TARGET" 2>/dev/null | awk '{print $2}' > "$KEY_WORK/existing" || true
+ fi
+ : > "$KEY_WORK/append"
+ while IFS= read -r line; do
+  printf '%s\n' "$line" > "$KEY_WORK/line"
+  fingerprint=$(os ssh-keygen -l -E sha256 -f "$KEY_WORK/line" | awk '{print $2}')
+  if ! grep -Fxq "$fingerprint" "$KEY_WORK/existing"; then
+   printf '%s\n' "$line" >> "$KEY_WORK/append"
+   added=$((added+1))
+  fi
+ done < "$KEY_WORK/validated"
+ if ((added)); then
+  [[ -d $KEY_DIR ]] || install -d -m 700 -o "$KEY_UID" -g "$KEY_GID" -- "$KEY_DIR"
+  candidate=$(mktemp "$KEY_DIR/.server-guard.XXXXXXXX")
+  if [[ -f $KEY_TARGET ]]; then cp --preserve=all -- "$KEY_TARGET" "$candidate"
+  else chown "$KEY_UID:$KEY_GID" "$candidate"; chmod 600 "$candidate"; fi
+  [[ ! -s $candidate ]] || printf '\n' >> "$candidate"
+  cat "$KEY_WORK/append" >> "$candidate"
+  mv -T -- "$candidate" "$KEY_TARGET"; candidate=''
+  se_mode
+  [[ $SE_MODE == Disabled ]] || os restorecon "$KEY_DIR" "$KEY_TARGET"
+ fi
+ ui_printf success 'Added public keys / 新增公钥：%s\n' "$added"
+ say 'Keep this session and verify a new key login before using key-only mode.' '请保留当前连接并验证全新密钥登录，再启用仅密钥登录。' warning
+)
+key_command() (
+ KEY_WORK=$(mktemp -d)
+ trap 'rm -rf -- "$KEY_WORK"' EXIT
+ secure_paths; key_target
+ if [[ $MODE == ssh-keys ]]; then
+  ui_printf info 'user=%s target=%s\n' "$KEY_USER" "${KEY_TARGET#"$ROOT"}"
+  if [[ -f $KEY_TARGET ]]; then key_fingerprints "$KEY_TARGET"; else say 'No authorized_keys file.' '尚无authorized_keys文件。'; fi
+ else
+  key_prepare
+  if [[ $MODE == plan || $DRY == 1 ]]; then
+   say 'Append validated keys, preserving current authorizations. No files changed.' '仅预览：追加已校验公钥，保留现有授权；未修改文件。'
+  else
+   [[ $APPLY == 1 ]] || die 'key import requires --apply'
+   apply_change
+  fi
+ fi
+)
 menu_invoke() { bash "$HERE/server-guard.sh" "$@" --lang "$LANGUAGE"; }
 menu_read() { IFS= read -r REPLY; }
 menu_confirm() {
@@ -620,31 +1042,79 @@ menu_change() {
 }
 menu_fail2ban_policy() {
  local retries window duration
+ local -a args=()
  retries=$(fail2ban_value maxretry); retries=${retries:-5}
  window=$(fail2ban_value findtime); window=${window:-600}
  duration=$(fail2ban_value bantime); duration=${duration:-3600}
- say "Configure SSH protection. Blank keeps: retries=$retries / window=${window}s / ban=${duration}s." "配置SSH防爆破：回车保留当前值，失败次数=$retries、统计窗口=$window 秒、封禁=$duration 秒。"
+ say "Configure SSH protection. Blank keeps: retries=$retries / window=$window / ban=$duration. Enter new times in seconds." "配置SSH防爆破：回车保留当前值，失败次数=$retries、统计窗口=$window、封禁=$duration；新输入的时间单位为秒。"
+ say 'Saving these parameters also enables this tool SSH jail.' '确认保存参数时，也会启用本工具SSH防护。' warning
  say 'Maximum retries (1..100):' '最大失败次数（1..100）：' prompt
- menu_read || return 0; retries=${REPLY:-$retries}
+ menu_read || return 0; [[ -z $REPLY ]] || args+=(--maxretry "$REPLY")
  say 'Failure window in seconds (1..604800):' '统计窗口秒数（1..604800）：' prompt
- menu_read || return 0; window=${REPLY:-$window}
+ menu_read || return 0; [[ -z $REPLY ]] || args+=(--findtime "$REPLY")
  say 'Ban duration in seconds (1..31536000):' '封禁秒数（1..31536000）：' prompt
- menu_read || return 0; duration=${REPLY:-$duration}
- menu_change fail2ban-enable --maxretry "$retries" --findtime "$window" --bantime "$duration"
+ menu_read || return 0; [[ -z $REPLY ]] || args+=(--bantime "$REPLY")
+ menu_change fail2ban-enable "${args[@]}"
+}
+menu_fail2ban_increment() {
+ local enabled
+ local -a args=()
+ enabled=$(fail2ban_value bantime.increment); enabled=${enabled:-false}
+ say 'Saving incremental settings also enables the tool SSH jail. Times use seconds.' '保存递增封禁设置也会启用本工具SSH防护，时间单位为秒。' warning
+ say "Incremental bans true/false (blank keeps $enabled):" "递增封禁 true/false（回车保留$enabled）：" prompt
+ menu_read || return 0; enabled=${REPLY:-$enabled}
+ args+=(--increment "$enabled")
+ if [[ $enabled == true ]]; then
+  say 'Factor 1..100 (blank keeps current, first use 1):' '增长系数1..100（回车保留，首次为1）：' prompt
+  menu_read || return 0
+  [[ -z $REPLY ]] || args+=(--ban-factor "$REPLY")
+  [[ -n $REPLY || -n $(fail2ban_value bantime.factor) ]] || args+=(--ban-factor 1)
+  say 'Maximum ban seconds 1..31536000 (blank keeps current, first use 604800):' '封禁上限秒数1..31536000（回车保留，首次为604800秒）：' prompt
+  menu_read || return 0
+  [[ -z $REPLY ]] || args+=(--ban-maxtime "$REPLY")
+  [[ -n $REPLY || -n $(fail2ban_value bantime.maxtime) ]] || args+=(--ban-maxtime 604800)
+ fi
+ menu_change fail2ban-enable "${args[@]}"
+}
+menu_public_keys() {
+ local account choice value output digest option
+ say 'Target account (blank uses root):' '目标账户（回车采用root）：' prompt
+ menu_read || return 0; account=${REPLY:-root}
+ while :; do
+  say 'Public keys: 1 Fingerprints  2 File  3 HTTPS URL  4 GitHub  0 Back' '公钥管理：1 查看指纹  2 文件导入  3 HTTPS链接导入  4 GitHub导入  0 返回' title
+  menu_read || return 0; choice=$REPLY
+  case $choice in
+   0) return;;
+   1) menu_invoke ssh-keys --user "$account" || say 'Lookup failed.' '查询失败。' error; continue;;
+   2|3|4) :;;
+   *) say 'Unknown choice.' '选项无效。' warning; continue;;
+  esac
+  say 'Public key file / HTTPS URL / GitHub username (blank cancels):' '公钥文件路径／HTTPS链接／GitHub用户名（留空取消）：' prompt
+  menu_read || return 0; value=$REPLY
+  [[ -n $value ]] || continue
+  case $choice in 2) option=--key-file;; 3) option=--key-url;; 4) option=--github;; esac
+  if output=$(menu_invoke plan ssh-key-import --user "$account" "$option" "$value"); then
+   printf '%s\n' "$output"
+   digest=$(awk -F= '$1=="key-source-sha256" {print $2}' <<< "$output")
+   if menu_confirm 'Append these public keys?' '是否追加这些公钥？'; then
+    menu_invoke apply ssh-key-import --user "$account" "$option" "$value" --key-sha256 "$digest" --apply || say 'Import failed.' '导入失败。' error
+   else say 'Cancelled.' '已取消。' muted; fi
+  fi
+ done
 }
 menu_fail2ban() {
  local choice address
  while :; do
   say '=== Fail2ban protection ===' '=== Fail2ban 防护管理 ===' title
   if [[ $LANGUAGE == en ]]; then
-   ui_printf info '1 Status and bans  '; ui_printf success '2 Install/enable  3 Parameters\n'
+   ui_printf info '1 Status and bans  '; ui_printf success '2 Install/enable  3 Configure and enable\n'
    ui_printf warning '4 Disable tool SSH jail  5 Restart Fail2ban service\n'
-   ui_printf success '6 Unban IP  7 Add whitelist IP  '; ui_printf info '8 Logs\n'
+   ui_printf success '6 Unban IP  7 Add whitelist IP  '; ui_printf info '8 Logs  9 Incremental bans\n'
    ui_printf muted '0 Back\n'; ui_printf prompt 'Choose: '
   else
-   ui_printf info '1 状态与封禁列表  '; ui_printf success '2 安装并启用  3 防护参数\n'
+   ui_printf info '1 状态与封禁列表  '; ui_printf success '2 安装并启用  3 配置参数并启用\n'
    ui_printf warning '4 停用本工具SSH防护  5 重启Fail2ban服务\n'
-   ui_printf success '6 解封IP  7 添加白名单IP  '; ui_printf info '8 查看日志\n'
+   ui_printf success '6 解封IP  7 添加白名单IP  '; ui_printf info '8 查看日志  9 递增封禁设置\n'
    ui_printf muted '0 返回主菜单\n'; ui_printf prompt '请选择：'
   fi
   menu_read || return 0; choice=$REPLY
@@ -663,9 +1133,43 @@ menu_fail2ban() {
     if [[ $choice == 6 ]]; then menu_change fail2ban-unban --ip "$address" || say 'Action failed.' '操作失败。' error
     else menu_change fail2ban-whitelist --ip "$address" || say 'Action failed.' '操作失败。' error; fi;;
    8) menu_invoke fail2ban-logs || say 'Log lookup failed.' '日志查询失败。' error;;
+   9) menu_fail2ban_increment || say 'Action failed.' '操作失败。' error;;
    *) say 'Unknown choice.' '选项无效。' warning;;
   esac
  done
+}
+ssh_status() {
+ local config ports key value peer source_port destination current_port extra
+ config=$(os sshd -T -f "$ROOT/etc/ssh/sshd_config") || { say 'Cannot read effective SSH configuration.' '无法读取SSH有效配置。' error; return 1; }
+ ports=$(awk '$1=="port" {printf "%s ", $2}' <<< "$config")
+ say "SSH configured TCP ports: $ports" "SSH配置TCP端口：$ports"
+ read -r peer source_port destination current_port extra <<< "${SSH_CONNECTION:-}"
+ if [[ -n ${current_port:-} && -z ${extra:-} ]] && port_valid "$current_port"; then
+  say "Current session port: $current_port (cannot close it here)." "当前会话端口：$current_port（不能在此连接中关闭）。"
+ fi
+ say 'Global SSH authentication settings (Match blocks may override; this is not a login verification):' 'SSH全局认证配置（Match条件可能覆盖；此查询不代表已验证登录）：'
+ for key in authenticationmethods pubkeyauthentication passwordauthentication kbdinteractiveauthentication permitrootlogin; do
+  value=$(awk -v key="$key" '$1==key {$1=""; sub(/^ /,""); print}' <<< "$config")
+  ui_printf info '  %s = %s\n' "$key" "${value:-unknown}"
+ done
+}
+menu_ssh() {
+ local choice=$1 port
+ menu_invoke ssh-status || return 1
+ case $choice in
+  9)
+   say 'Keep old ports. Allow the new port in the cloud security group, then verify a NEW connection before closing anything.' '本步保留旧端口；请先放行云安全组，新增后用新连接验证，再关闭原登录方式。' warning
+   say 'New SSH TCP port (blank cancels):' '新增SSH TCP端口（留空取消）：' prompt;;
+  10)
+   say 'Use a fresh public-key SSH connection made within five minutes. Keep the original session; no keys are created or imported.' '请从5分钟内新建的公钥SSH连接执行，保留原会话；本操作不生成或导入密钥。' warning
+   menu_change ssh-key-only; return;;
+  11)
+   say 'Run through the NEW SSH port in a fresh connection. Keep the original session; enter the OLD port to close (blank cancels):' '请从新SSH端口的新连接执行，保留原会话；输入要关闭的旧端口（留空取消）：' prompt;;
+ esac
+ menu_read || return 0; port=$REPLY
+ [[ -n $port ]] || return 0
+ if [[ $choice == 9 ]]; then menu_change ssh-port --port "$port"
+ else menu_change ssh-close-port --port "$port"; fi
 }
 protection_status() {
  say 'Changes take effect immediately; no confirmation or automatic rollback.' '操作成功后直接生效，无需二次确认，不自动回退。' success
@@ -680,11 +1184,7 @@ protection_status() {
   esac
   say "Firewall: $BACKEND ($state)" "防火墙：$BACKEND（$state）"
  ) || say 'Firewall manager unavailable or conflicting; check native rules.' '防火墙管理器未识别或存在冲突，请检查实际规则。' warning
- local config ports
- if config=$(os sshd -T -f "$ROOT/etc/ssh/sshd_config"); then
-  ports=$(awk '$1=="port" {printf "%s ", $2}' <<< "$config")
-  say "SSH configured TCP ports: $ports" "SSH配置TCP端口：$ports"
- else say 'Cannot read effective SSH configuration.' '无法读取SSH有效配置。' warning; fi
+ ssh_status || say 'SSH status lookup failed.' 'SSH状态查询失败。' warning
  fail2ban_status
 }
 menu() {
@@ -698,14 +1198,15 @@ menu() {
    ui_printf section '\n[TCP ports]\n'
    ui_printf info ' 5 View ports  '; ui_printf success '6 Add port\n 7 Edit port   '; ui_printf error '8 Delete port\n'
    ui_printf section '\n[SSH]\n'
-   ui_printf success ' 9 Change SSH port and synchronize protection\n'
+   ui_printf success ' 9 Add SSH port (keep old ports)\n10 Public-key-only login\n'; ui_printf warning '11 Close an old SSH port\n'; ui_printf info '21 Public key fingerprints/import\n'
+   ui_printf muted '   Add port → verify a fresh key login → key-only → close old port\n'
    ui_printf section '\n[Fail2ban]\n'
-   ui_printf success '10 Install and enable protection  '; ui_printf warning '11 Disable tool SSH protection\n'
-   ui_printf success '12 Protection parameters          '; ui_printf info '13 Protection management\n'
+   ui_printf success '12 Install and enable protection  '; ui_printf warning '13 Disable tool SSH protection\n'
+   ui_printf success '14 Configure and enable          '; ui_printf info '15 Protection management\n'
    ui_printf section '\n[Status and maintenance]\n'
-   ui_printf info '14 View status  15 Complete firewall rules\n16 Backups and results\n'
+   ui_printf info '16 View status  17 Complete firewall rules\n18 Backups and results\n'
    ui_printf section '\n[Rule cleanup]\n'
-   ui_printf error '17 Clear owned ports  18 Clear all supported rules\n'
+   ui_printf error '19 Clear owned ports  20 Clear all supported rules\n'
    ui_printf muted '0 Exit\n'; ui_printf prompt 'Choose: '
   else
    ui_printf title '\n╔══════════ 服务器保护菜单 ══════════╗\n'
@@ -714,14 +1215,15 @@ menu() {
    ui_printf section '\n【TCP端口管理】\n'
    ui_printf info ' 5 查看端口         '; ui_printf success '6 添加TCP端口\n 7 修改TCP端口      '; ui_printf error '8 删除TCP端口\n'
    ui_printf section '\n【SSH】\n'
-   ui_printf success ' 9 修改SSH端口并同步防护\n'
+   ui_printf success ' 9 新增SSH端口（保留旧端口）\n10 仅使用密钥登录\n'; ui_printf warning '11 关闭旧SSH端口\n'; ui_printf info '21 公钥指纹与导入\n'
+   ui_printf muted '   新增端口 → 新连接验证密钥 → 仅密钥登录 → 关闭旧端口\n'
    ui_printf section '\n【Fail2ban防护】\n'
-   ui_printf success '10 安装并启用SSH防护 '; ui_printf warning '11 停用本工具SSH防护\n'
-   ui_printf success '12 配置防护参数      '; ui_printf info '13 防护管理（状态/解封/白名单/日志）\n'
+   ui_printf success '12 安装并启用SSH防护 '; ui_printf warning '13 停用本工具SSH防护\n'
+   ui_printf success '14 配置参数并启用      '; ui_printf info '15 防护管理（状态/解封/白名单/日志）\n'
    ui_printf section '\n【状态与维护】\n'
-   ui_printf info '14 查看状态         15 查看完整防火墙规则\n16 查看备份与执行结果\n'
+   ui_printf info '16 查看状态         17 查看完整防火墙规则\n18 查看备份与执行结果\n'
    ui_printf section '\n【规则清理】\n'
-   ui_printf error '17 清空本工具端口   18 清空全部受支持规则\n'
+   ui_printf error '19 清空本工具端口   20 清空全部受支持规则\n'
    ui_printf muted ' 0 退出\n'; ui_printf prompt '请选择：'
   fi
   menu_read || return 0
@@ -733,7 +1235,7 @@ menu() {
    3) menu_change firewall-restart || say 'Action failed.' '操作失败。' error;;
    4) menu_change firewall-disable || say 'Action failed.' '操作失败。' error;;
    5) menu_ports || say 'Port lookup failed.' '端口查询失败。' error;;
-   6|8|9)
+   6|8)
     menu_ports || true
     if [[ $LANGUAGE == en ]]; then ui_printf prompt 'TCP port (blank cancels): '; else ui_printf prompt 'TCP端口（留空取消）：'; fi
     menu_read || return 0; first=$REPLY
@@ -741,7 +1243,6 @@ menu() {
     case $choice in
      6) menu_change firewall-allow --port "$first" || say 'Action failed.' '操作失败。' error;;
      8) menu_change firewall-delete --port "$first" || say 'Action failed.' '操作失败。' error;;
-     9) menu_change ssh-port --port "$first" || say 'Action failed.' '操作失败。' error;;
     esac;;
    7)
     menu_ports || true
@@ -752,19 +1253,22 @@ menu() {
     menu_read || return 0; second=$REPLY
     [[ -n $second ]] || continue
     menu_change firewall-edit --port "$first" --to-port "$second" || say 'Action failed.' '操作失败。' error;;
-   10) menu_change fail2ban-enable || say 'Action failed.' '操作失败。' error;;
-   11) menu_change fail2ban-disable || say 'Action failed.' '操作失败。' error;;
-   12) menu_fail2ban_policy || say 'Action failed.' '操作失败。' error;;
-   13) menu_fail2ban;;
-   14) menu_invoke status || say 'Guard status incomplete.' '保护工具状态查询不完整。' warning;;
-   15) menu_invoke rules || say 'Rule lookup failed.' '规则查询失败。' error;;
-   16) menu_invoke backups || say 'Backup lookup failed.' '备份查询失败。' error;;
-   17) menu_change firewall-clear || say 'Action failed.' '操作失败。' error;;
-   18) menu_change firewall-clear --scope all || say 'Action failed.' '操作失败。' error;;
+   9|10|11) menu_ssh "$choice" || say 'Action failed.' '操作失败。' error;;
+   21) menu_public_keys;;
+   12) menu_change fail2ban-enable || say 'Action failed.' '操作失败。' error;;
+   13) menu_change fail2ban-disable || say 'Action failed.' '操作失败。' error;;
+   14) menu_fail2ban_policy || say 'Action failed.' '操作失败。' error;;
+   15) menu_fail2ban;;
+   16) menu_invoke status || say 'Guard status incomplete.' '保护工具状态查询不完整。' warning;;
+   17) menu_invoke rules || say 'Rule lookup failed.' '规则查询失败。' error;;
+   18) menu_invoke backups || say 'Backup lookup failed.' '备份查询失败。' error;;
+   19) menu_change firewall-clear || say 'Action failed.' '操作失败。' error;;
+   20) menu_change firewall-clear --scope all || say 'Action failed.' '操作失败。' error;;
    *) say 'Unknown choice.' '选项无效。' warning;;
   esac
  done
 }
+if [[ $ACTION == ssh-key-import || $MODE == ssh-keys ]]; then key_command; exit; fi
 if [[ $ACTION == firewall-setup ]]; then
  [[ $MODE == plan || $MODE == apply ]] || die 'firewall-setup requires plan/apply'
  [[ -z $PORT$TO_PORT$ID$BACKEND_REQUEST && $SCOPE == owned ]] || die 'firewall-setup takes no port/backend/id/scope'
@@ -788,6 +1292,12 @@ if [[ $MODE == status ]]; then
  if legacy_recovery_present; then say 'Legacy recovery jobs will be retired on menu entry or the next apply.' '进入菜单或下次执行变更时将停用旧回退任务。' warning; fi
  exit
 fi
+if [[ $MODE == ssh-status ]]; then
+ [[ -z $ACTION$PORT$TO_PORT$TARGET_IP$BACKEND_REQUEST && $APPLY == 0 && $DRY == 0 && $SCOPE == owned ]] || die 'ssh-status is read-only / SSH状态查询仅接受只读参数'
+ secure_paths
+ ssh_status
+ exit
+fi
 if [[ $MODE == fail2ban-status || $MODE == fail2ban-logs ]]; then
  [[ -z $ACTION$PORT$TO_PORT$TARGET_IP$BACKEND_REQUEST && $APPLY == 0 && $DRY == 0 && $SCOPE == owned ]] || die 'Fail2ban queries are read-only / Fail2ban查询仅接受只读参数'
  secure_paths
@@ -803,16 +1313,18 @@ if [[ $MODE == rules || $MODE == backups ]]; then
  exit
 fi
 if [[ $MODE == ports ]]; then
- [[ -z $ACTION && -z $PORT && -z $TO_PORT && $APPLY == 0 ]] || die 'ports is read-only and takes no action/port / ports仅用于只读查看'
+ [[ -z $ACTION$PORT$TO_PORT && $APPLY == 0 && $DRY == 0 ]] || die 'ports is read-only and takes no action/port / ports仅用于只读查看'
  platform; secure_paths; discover; detect_backend; backend_read_ports
  printf 'backend=%s\n' "$BACKEND"
  [[ $BACKEND != ufw ]] || printf 'firewall-state=%s\n' "$UFW_STATE"
+ [[ $BACKEND != firewalld ]] || printf 'firewall-state=%s\n' "$FIREWALLD_STATE"
  for p in "${PROTECTED_PORTS[@]}"; do printf 'protected-ssh tcp %s\n' "$p"; done
  owned=$(backend_owned_ports) || die 'invalid owned firewall registry / 自有规则记录无效'
  while read -r p; do [[ -z $p ]] || protected_port "$p" || printf 'owned tcp %s\n' "$p"; done <<< "$owned"
  exit
 fi
 if [[ $MODE == recover ]]; then
+ [[ -z $ACTION$PORT$TO_PORT$BACKEND_REQUEST && $SCOPE == owned ]] || die 'recover only retires legacy jobs; no action/port/backend options / recover仅清理旧任务，不接受动作、端口或后端参数'
  [[ $APPLY == 1 && $DRY == 0 ]] || die 'legacy cleanup requires --apply'
  secure_paths; [[ -d $STATE ]] || exit 0
  lock_state; retire_legacy_recovery
@@ -829,6 +1341,7 @@ if [[ $MODE == plan || $DRY == 1 ]]; then
    firewall-allow) description='添加TCP放行端口';; firewall-edit) description='修改本工具TCP端口';; firewall-delete) description='删除本工具TCP端口';;
    firewall-clear) description='清空本工具端口'; [[ $SCOPE != all ]] || description='清空全部受支持防火墙规则';;
    ssh-port) description='修改SSH端口并同步防护';; fail2ban-enable) description='安装/启用SSH防爆破';; fail2ban-disable) description='停用本工具SSH防爆破';;
+   ssh-key-only) description='仅使用公钥认证，关闭密码和键盘交互认证';; ssh-close-port) description='关闭旧SSH监听并同步本工具防护';;
    fail2ban-restart) description='重启Fail2ban服务';; fail2ban-unban) description='解封指定IP';; fail2ban-whitelist) description='添加防护白名单';;
   esac
   ui_printf section '操作预览：%s\n' "$description"
@@ -842,11 +1355,15 @@ if [[ $MODE == plan || $DRY == 1 ]]; then
   window=${F2B_FINDTIME:-$(fail2ban_value findtime)}
   duration=${F2B_BANTIME:-$(fail2ban_value bantime)}
   ui_printf info 'fail2ban maxretry=%s findtime=%s bantime=%s\n' "${retries:-5}" "${window:-600}" "${duration:-3600}"
-  say 'Times are seconds. Existing limits are retained; first use defaults to 5 retries / 600s / 3600s.' '时间单位为秒。沿用已有参数；首次启用默认5次失败、600秒窗口、3600秒封禁。'
+  ui_printf info 'increment=%s factor=%s maxtime=%s\n' "${F2B_INCREMENT:-$(fail2ban_value bantime.increment)}" "${F2B_FACTOR:-$(fail2ban_value bantime.factor)}" "${F2B_MAXTIME:-$(fail2ban_value bantime.maxtime)}"
+  say 'New time values are seconds; existing Fail2ban time expressions are retained. First use defaults to 5 retries / 600s / 3600s.' '新输入的时间为秒，已有Fail2ban时间表达式原样保留；首次启用默认5次失败、600秒窗口、3600秒封禁。'
  fi
  case $ACTION in
   firewall-start|firewall-restart) say 'Prepare SSH allowances, then load saved rules. Restart reloads UFW/firewalld without stopping first.' '先准备SSH放行，再加载已保存规则；UFW/firewalld重启采用重载，避免先停后起。';;
   firewall-disable) say 'Stop filtering and disable autostart; keep saved rules for the next start.' '关闭过滤并禁用开机启动，保留已保存规则，供下次启动使用。' warning;;
+  ssh-key-only) say 'Verified a recent public-key login and its authorized key. Require publickey, disable password/keyboard-interactive, validate then reload SSH. Keep your existing session.' '已核实近期公钥登录及对应授权公钥；强制publickey，关闭密码/键盘交互认证，校验后重载SSH。请保留现有连接。' warning;;
+  ssh-close-port) say "Verified login through $SESSION_PORT. Close listener $PORT, check the retained listener, remove consistently tool-owned firewall rules, then synchronize Fail2ban." "已验证通过 $SESSION_PORT 登录；关闭 $PORT 监听，核对保留端口，仅删除完整自有的防火墙放行规则，最后同步Fail2ban。" warning;;
+  firewall-clear) say 'Clear the selected firewall rules while retaining SSH access and recognized standard Fail2ban bans; use the Fail2ban menu to disable its protection.' '清理所选防火墙规则，保留SSH入口和可识别的标准Fail2ban封禁；停用防爆破请使用Fail2ban菜单。' warning;;
   ssh-port) say "Allow TCP $PORT, validate and reload SSH, check its listener, then synchronize the tool Fail2ban jail. Old SSH ports stay open." "自动放行TCP $PORT → 校验并重载SSH → 核对新端口监听 → 同步本工具Fail2ban防护；保留原SSH端口。"; say 'Allow the new TCP port in your cloud security group.' '请在云安全组放行新TCP端口。' warning
    [[ -z $SSH_SOCKET ]] || say "Disable $SSH_SOCKET and enable $SSH_SERVICE with KillMode=process to retain session processes." "同时停用 $SSH_SOCKET，改由 $SSH_SERVICE 监听；已核对KillMode=process以保留当前会话进程。" warning;;
   fail2ban-restart) say 'Restart the Fail2ban service, affecting all its jails.' '重启整个Fail2ban服务，会涉及其中全部jail。' warning;;

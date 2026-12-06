@@ -29,6 +29,21 @@ privkey*.pem
 private*.pem
 *.p12
 *.pfx
+# SSH material and machine-specific SSH configuration (never publish)
+*.pub
+authorized_keys
+authorized_keys2
+known_hosts
+known_hosts.*
+ssh_host_*_key*
+id_ed25519*
+id_rsa*
+id_ecdsa*
+id_dsa*
+sshd_config
+sshd_config.d/
+ssh_config
+ssh_config.d/
 
 # Runtime data, local backups and build output
 *.log
@@ -58,6 +73,8 @@ Thumbs.db
 .cache/
 .superpowers/
 .venv/
+__pycache__/
+*.py[cod]
 /artifacts/
 /build-evidence/
 /toolchains/

@@ -27,6 +27,15 @@ for mode in Enforcing Permissive; do
  ok "$mode adds/validates SSH authorization immediately and reuses it without deletion or rollback jobs"
 done
 reset_selinux
+echo 0 > "$GUARD_TEST_ROOT/sys/fs/selinux/mls"
+echo system_u:object_r:sshd_config_t > "$GUARD_TEST_ROOT/fixture/se-context"
+run apply ssh-port --port 2299 --apply >/dev/null
+grep -qx 'ssh_port_t tcp 2299' "$GUARD_TEST_ROOT/fixture/se-local"
+[[ $(sed -n '5p' "$(backup_dir)/selinux.meta") == none ]]
+run apply ssh-port --port 2299 --apply >/dev/null
+[[ $(grep -c '^ssh_port_t tcp 2299$' "$GUARD_TEST_ROOT/fixture/se-local") == 1 ]]
+ok 'Non-MLS SELinux context parsing and SSH authorization are reusable'
+reset_selinux
 printf 'http_port_t tcp 2299\n' >> "$GUARD_TEST_ROOT/fixture/se-local"
 reject apply ssh-port --port 2299 --apply
 ! grep -q '^MUTATE' "$GUARD_TEST_ROOT/fixture/log"

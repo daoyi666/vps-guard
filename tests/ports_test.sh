@@ -1,5 +1,15 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2154 # Loaded by guard_test.sh with fixture state.
+reset_fixture firewalld
+echo 0 > "$GUARD_TEST_ROOT/fixture/services/firewalld.active"
+run ports --backend firewalld > "$work/stopped-fw-ports"
+grep -qx 'firewall-state=inactive' "$work/stopped-fw-ports"
+SSH_CONNECTION='' run rules --backend firewalld > "$work/stopped-fw-rules"
+grep -q '仅显示已保存区域规则' "$work/stopped-fw-rules"
+grep -q '22/tcp' "$work/stopped-fw-rules"
+! grep -q '^MUTATE' "$GUARD_TEST_ROOT/fixture/log"
+[[ ! -e $GUARD_TEST_ROOT/var/lib/server-guard ]]
+ok 'Stopped firewalld ports/rules can inspect saved configuration without starting services'
 reset_fixture ufw
 echo 0 > "$GUARD_TEST_ROOT/fixture/services/ufw.active"
 touch "$GUARD_TEST_ROOT/fixture/missing-netfilter-persistent"
@@ -78,3 +88,48 @@ reject apply firewall-edit --port 8443 --to-port 8080 --apply
 printf 'invalid registry\n' >> "$GUARD_TEST_ROOT/var/lib/server-guard/firewalld.owned"
 reject ports
 ok 'External firewalld ports and corrupt ownership state remain rejected'
+for backend in ufw iptables; do
+ reset_fixture "$backend"
+ if [[ $backend == ufw ]]; then
+  printf '%s\n' '-I ufw-logging-deny -m conntrack --ctstate INVALID -j RETURN -m limit --limit 3/min --limit-burst 10' > "$GUARD_TEST_ROOT/etc/ufw/user.rules"
+  sed 's/ufw-/ufw6-/g' "$GUARD_TEST_ROOT/etc/ufw/user.rules" > "$GUARD_TEST_ROOT/etc/ufw/user6.rules"
+ fi
+ run apply firewall-allow --port 8443 --apply >/dev/null
+ # Real iptables-save normalizes TCP match modules; model that output.
+ sed -i 's/^-A SG_INPUT -p tcp --dport /-A SG_INPUT -p tcp -m tcp --dport /' "$GUARD_TEST_ROOT/fixture/v4" "$GUARD_TEST_ROOT/fixture/v6"
+ run ports > "$work/normalized-ports"
+ grep -qx 'owned tcp 8443' "$work/normalized-ports"
+ run apply firewall-allow --port 9443 --apply >/dev/null
+ run ports > "$work/normalized-preserved"
+ grep -qx 'owned tcp 8443' "$work/normalized-preserved"
+ sed -i 's/^-A SG_INPUT -p tcp --dport /-A SG_INPUT -p tcp -m tcp --dport /' "$GUARD_TEST_ROOT/fixture/v4" "$GUARD_TEST_ROOT/fixture/v6"
+ run apply firewall-edit --port 8443 --to-port 8543 --apply >/dev/null
+ sed -i 's/^-A SG_INPUT -p tcp --dport /-A SG_INPUT -p tcp -m tcp --dport /' "$GUARD_TEST_ROOT/fixture/v4" "$GUARD_TEST_ROOT/fixture/v6"
+ run apply firewall-delete --port 8543 --apply >/dev/null
+ run ports > "$work/normalized-final"
+ ! grep -Eq '^owned tcp (8443|8543)$' "$work/normalized-final"
+ grep -qx 'owned tcp 9443' "$work/normalized-final"
+ ok "$backend recognizes native TCP match modules and preserves other managed ports across add/edit/delete"
+done
+reset_fixture ufw
+for unsafe in '-I ufw-before-input -j DROP' '-I ufw-logging-deny -j ACCEPT' '-I ufw-logging-deny -m conntrack --ctstate INVALID -j DROP'; do
+ printf '%s\n' "$unsafe" > "$GUARD_TEST_ROOT/etc/ufw/user.rules"
+ reject apply firewall-allow --port 8443 --apply
+ [[ ! -e $GUARD_TEST_ROOT/var/lib/server-guard ]]
+done
+ok 'Supporting the standard UFW logging insertion still rejects unsafe insertions'
+for backend in ufw iptables; do
+ reset_fixture "$backend"
+ for family in v4 v6; do
+  awk '/^-A INPUT / && !added++ {print ":f2b-existing - [0:0]"; print "-A INPUT -p tcp -m multiport --dports 2222 -j f2b-existing"; print "-A f2b-existing -j RETURN"} {print}' "$GUARD_TEST_ROOT/fixture/$family" > "$work/with-ban"
+  cp "$work/with-ban" "$GUARD_TEST_ROOT/fixture/$family"
+ done
+ run apply firewall-allow --port 8443 --apply >/dev/null
+ run apply firewall-edit --port 8443 --to-port 8543 --apply >/dev/null
+ run apply firewall-delete --port 8543 --apply >/dev/null
+ for family in v4 v6; do
+  awk '/^-A INPUT .* -j f2b-existing$/ {ban=NR} /^-A INPUT -j SG_INPUT$/ {guard=NR} END {exit !(ban && guard>ban)}' "$GUARD_TEST_ROOT/fixture/$family"
+  grep -qx -- '-A f2b-existing -j RETURN' "$GUARD_TEST_ROOT/fixture/$family"
+ done
+ ok "$backend add/edit/delete keeps existing dual-stack Fail2ban jumps ahead of managed SSH allows"
+done

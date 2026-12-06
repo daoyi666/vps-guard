@@ -47,8 +47,11 @@ service_change() {
  esac
  if [[ $name == nftables ]]; then
   if [[ $operation == start ]]; then cp "$R/etc/nftables.conf" "$F/nft"
-  elif [[ $operation == stop ]]; then : > "$F/nft"; fi
+  elif [[ $operation == stop ]]; then : > "$F/nft"; rm -f "$F/foreign-nft"; fi
  fi
+ if [[ $name == firewalld && $operation == stop && -f $F/fail2ban-partof ]]; then echo 0 > "$F/services/fail2ban.active"; fi
+ if [[ $name == nftables && $operation == disable && -f $F/lifecycle-fail-after-stop ]]; then return 1; fi
+ if [[ $name == firewalld && $operation == stop && -f $F/lifecycle-fail-after-stop ]]; then return 1; fi
 }
 case $cmd in
  tar)
@@ -72,9 +75,13 @@ case $cmd in
  systemctl)
   case "$*" in
    'is-system-running') [[ ! -f $F/systemd ]] || exit 1; echo running;;
-   'is-active --quiet ssh.socket'|'is-enabled --quiet ssh.socket') [[ -f $F/socket ]] || exit 3;;
+   'is-active --quiet ssh.socket') [[ -f $F/socket ]] || exit 3;;
+   'is-enabled --quiet ssh.socket') [[ -f $F/socket || -f $F/socket-runtime ]] || exit 3;;
    'is-active --quiet sshd.socket'|'is-enabled --quiet sshd.socket') exit 3;;
    'is-enabled --quiet ssh'|'is-enabled --quiet sshd') :;;
+   'is-enabled fail2ban')
+    if [[ -f $F/admin-masked ]]; then echo masked; exit 1; fi
+    if [[ $(cat "$F/services/fail2ban.enabled") == 1 ]]; then echo enabled; else echo disabled; exit 1; fi;;
    'show -p KillMode --value ssh.service') if [[ -f $F/ssh-kill-group ]]; then echo control-group; else echo process; fi;;
    'show -p SendSIGHUP --value ssh.service') if [[ -f $F/ssh-send-hup ]]; then echo yes; else echo no; fi;;
    'is-enabled ssh.service') if [[ -f $F/ssh-service-masked ]]; then echo masked; exit 1; else echo enabled; fi;;
@@ -98,6 +105,7 @@ case $cmd in
    'cat netfilter-persistent') [[ ! -f $F/missing-netfilter-persistent ]] || exit 1; echo '[Service]';;
    'cat nftables'|'cat iptables ip6tables') echo '[Service]';;
    'disable --now ssh.socket') mutation "$@"; rm -f "$F/socket";;
+   'disable --runtime --now ssh.socket') mutation "$@"; rm -f "$F/socket-runtime";;
    'enable ssh.service') mutation "$@";;
    'reload ssh'|'reload sshd'|'restart ssh.service'|'reload-or-restart fail2ban'|'restart fail2ban')
     mutation "$@"
@@ -171,7 +179,8 @@ case $cmd in
    'list tables') if [[ $backend == nftables && -s $F/nft ]]; then echo 'table inet filter'; elif [[ $backend == firewalld && $(cat "$F/services/firewalld.active") == 1 ]]; then echo 'table inet firewalld'; fi; [[ ! -f $F/foreign-nft ]] || echo 'table inet f2b-table'; [[ ! -f $F/unknown-nft ]] || echo 'table inet unknown';;
    'list ruleset') cat "$F/nft";;
    'list table inet filter') [[ $backend == nftables && -s $F/nft ]] || exit 1; cat "$F/nft";;
-   '-f '*) [[ $# == 2 ]] || bad "$@"; mutation "$@"; [[ ! -f $F/restore-fail ]] || exit 1; ! grep -qx 'flush ruleset' "$2" || bad 'global nft flush refused'; sed '/^delete table inet filter$/d' "$2" > "$F/nft";;
+   'list table inet f2b-table') [[ -f $F/foreign-nft ]] || exit 1; if [[ -f $F/f2b-nft ]]; then cat "$F/f2b-nft"; else printf 'table inet f2b-table {\n}\n'; fi;;
+   '-f '*) [[ $# == 2 ]] || bad "$@"; mutation "$@"; [[ ! -f $F/restore-fail ]] || exit 1; ! grep -qx 'flush ruleset' "$2" || bad 'global nft flush refused'; if grep -q '^table inet f2b-table ' "$2"; then cp "$2" "$F/f2b-nft"; touch "$F/foreign-nft"; else sed '/^delete table inet filter$/d' "$2" > "$F/nft"; fi;;
    *) bad "$@";;
   esac;;
  ufw)
@@ -199,7 +208,11 @@ case $cmd in
     ports=$F/fw-ports; [[ $1 != --permanent ]] || ports=$R/etc/firewalld/fixture-ports
     printf 'public\n  services: %s\n  ports: %s\n' "$(cat "$F/fw-services")" "$(cat "$ports")";;
    '--get-active-policies'|'--get-policies'|'--permanent --get-policies'|'--direct --get-all-rules'|'--permanent --direct --get-all-rules'|'--direct --get-all-passthroughs'|'--permanent --direct --get-all-passthroughs') :;;
-   '--reload') mutation "$@"; cp "$R/etc/firewalld/fixture-ports" "$F/fw-ports"; cp "$R/etc/firewalld/fixture-target" "$F/fw-target";;
+   '--reload')
+    if [[ -f $F/require-reload-port ]]; then
+     [[ " $(cat "$R/etc/firewalld/fixture-ports") " == *" $(cat "$F/require-reload-port")/tcp "* ]] || { echo 'UNSAFE: firewalld reloaded before persistent SSH protection' >&2; exit 95; }
+    fi
+    mutation "$@"; cp "$R/etc/firewalld/fixture-ports" "$F/fw-ports"; cp "$R/etc/firewalld/fixture-target" "$F/fw-target";;
    *)
     perm=0; [[ ${1:-} != --permanent ]] || { perm=1; shift; }
     [[ ${1:-} == --zone=public && $# == 2 ]] || bad "$@"
@@ -213,7 +226,8 @@ case $cmd in
      --get-target) [[ $perm == 1 ]] || bad 'get-target requires --permanent'; cat "$R/etc/firewalld/fixture-target";;
      --list-all) printf 'public (active)\n  target: %s\n' "$(cat "$F/fw-target")";;
      --set-target=ACCEPT) [[ $perm == 1 ]] || bad 'set-target requires --permanent'; mutation "$@"; echo ACCEPT > "$R/etc/firewalld/fixture-target";;
-     --query-masquerade|--query-icmp-block-inversion|--query-forward) exit 1;;
+     --query-masquerade) [[ -f $F/masquerade ]] || exit 1;;
+     --query-icmp-block-inversion|--query-forward) exit 1;;
      --add-port=*|--remove-port=*)
       mutation "$@"; value=${opt#*=}
       if [[ $opt == --add-* ]]; then printf '%s %s\n' "$(cat "$ports")" "$value" > "$ports"; else awk -v v="$value" '{for(i=1;i<=NF;i++)if($i!=v){printf "%s%s",sep,$i;sep=" "}} END{print ""}' "$ports" > "$ports.new"; mv "$ports.new" "$ports"; fi;;
@@ -227,6 +241,7 @@ case $cmd in
   shift 2
   case "$*" in
    '--check-config') [[ ! -f $F/offline-invalid ]] || exit 1;;
+   '--list-all-zones') printf 'public\n  ports: %s\n' "$(cat "$R/etc/firewalld/fixture-ports")";;
    '--zone=public --add-port='*)
     [[ $# == 2 && $2 =~ ^--add-port=[0-9]+/tcp$ ]] || bad "$@"
     mutation "$@"; value=${2#*=}; ports=$R/etc/firewalld/fixture-ports
@@ -240,14 +255,18 @@ case $cmd in
    '--zone=public --list-services') cat "$F/fw-services";;
    '--zone=public --list-interfaces') echo eth0;;
    '--zone=public --list-sources'|'--zone=public --list-rich-rules'|'--zone=public --list-forward-ports'|'--zone=public --list-source-ports'|'--zone=public --list-protocols'|'--zone=public --list-icmp-blocks') :;;
-   '--zone=public --query-masquerade'|'--zone=public --query-icmp-block-inversion'|'--zone=public --query-forward') exit 1;;
+   '--zone=public --query-masquerade') [[ -f $F/masquerade ]] || exit 1;;
+   '--zone=public --query-icmp-block-inversion'|'--zone=public --query-forward') exit 1;;
    *) bad "$@";;
   esac;;
  fail2ban-client)
   case "$*" in
    -t) [[ ! -f $F/fail2ban-t ]] || exit 1;;
+   -d) if [[ -f $F/no-ban-database ]]; then echo "['set', 'dbfile', None]"; elif [[ -f $F/firewalld-ban-action ]]; then echo firewall-cmd; else echo nft; fi;;
+   'get dbfile') if [[ -f $F/no-ban-database ]]; then echo None; else printf 'Current database file is:\n`- /var/lib/fail2ban/fail2ban.sqlite3\n'; fi;;
+   status) [[ $(cat "$F/services/fail2ban.active") == 1 ]] || exit 1; printf 'Status\n`- Jail list: server-guard-sshd\n';;
    'status server-guard-sshd') [[ ! -f $F/fail2ban-jail-fail && $(cat "$F/services/fail2ban.active") == 1 && -f $R/etc/fail2ban/jail.d/server-guard.local ]] && grep -Eq '^enabled[[:space:]]*=[[:space:]]*true$' "$R/etc/fail2ban/jail.d/server-guard.local" || exit 1; printf 'Status for the jail: server-guard-sshd\n  Currently banned: 1\n  Banned IP list: 198.51.100.7\n';;
-   'reload'|'reload server-guard-sshd') mutation "$@"; [[ ! -f $F/fail2ban-reload-fail ]] || exit 1;;
+   'reload'|'reload server-guard-sshd'|'reload --restart server-guard-sshd'|'reload --restart --if-exists server-guard-sshd'|'reload --if-exists server-guard-sshd') mutation "$@"; [[ ! -f $F/fail2ban-reload-fail ]] || exit 1;;
    'set server-guard-sshd unbanip '*) [[ $# == 4 ]] || bad "$@"; mutation "$@";;
    *) bad "$@";;
   esac;;

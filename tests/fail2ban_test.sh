@@ -1,5 +1,87 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2154 # Sourced by guard_test.sh.
+reset_fixture
+run apply fail2ban-enable --increment true --ban-factor 1.5 --ban-maxtime 604800 --apply >/dev/null
+jail=$GUARD_TEST_ROOT/etc/fail2ban/jail.d/server-guard.local
+grep -qx 'bantime.increment = true' "$jail"
+grep -qx 'bantime.factor = 1.5' "$jail"
+grep -qx 'bantime.maxtime = 604800' "$jail"
+run apply ssh-port --port 2299 --apply >/dev/null
+grep -qx 'bantime.factor = 1.5' "$jail"
+run apply fail2ban-enable --increment false --apply >/dev/null
+grep -qx 'bantime.increment = false' "$jail"
+grep -qx 'bantime.factor = 1.5' "$jail"
+grep -qx '\[other-jail\]' "$GUARD_TEST_ROOT/etc/fail2ban/jail.d/user.local"
+ok 'Incremental ban settings belong only to the tool jail, survive SSH sync, and can be disabled'
+reset_fixture
+run apply fail2ban-enable --increment true --apply >/dev/null
+grep -qx 'bantime.factor = 1' "$GUARD_TEST_ROOT/etc/fail2ban/jail.d/server-guard.local"
+grep -qx 'bantime.maxtime = 604800' "$GUARD_TEST_ROOT/etc/fail2ban/jail.d/server-guard.local"
+for opts in '--increment yes' '--ban-factor 0' '--ban-factor 101' '--ban-factor 1;id' '--ban-maxtime 0' '--ban-maxtime 99999999'; do
+ reject plan fail2ban-enable $opts
+done
+reset_fixture
+touch "$GUARD_TEST_ROOT/fixture/no-ban-database"
+reject apply fail2ban-enable --increment true --apply
+[[ ! -e $GUARD_TEST_ROOT/var/lib/server-guard ]]
+ok 'Incremental bans use bounded defaults and reject invalid input or a disabled persistent database'
+reset_fixture
+printf '15\n9\ntrue\n2\n3600\nN\n0\n0\n' | run menu > "$work/increment-cancel"
+[[ ! -e $GUARD_TEST_ROOT/var/lib/server-guard ]]
+printf '15\n9\ntrue\n2\n3600\ny\n0\n0\n' | run menu > "$work/increment-apply"
+grep -q '已生效' "$work/increment-apply"
+grep -qx 'bantime.factor = 2' "$GUARD_TEST_ROOT/etc/fail2ban/jail.d/server-guard.local"
+ok 'Incremental ban menu previews, cancels, and applies jail settings'
+reset_fixture
+run apply fail2ban-enable --apply >/dev/null
+run apply fail2ban-disable --apply >/dev/null
+grep -q '^MUTATE fail2ban-client reload --restart --if-exists server-guard-sshd$' "$GUARD_TEST_ROOT/fixture/log"
+grep -q '^MUTATE fail2ban-client reload --if-exists server-guard-sshd$' "$GUARD_TEST_ROOT/fixture/log"
+! grep -Eq '^MUTATE (fail2ban-client reload|systemctl reload-or-restart fail2ban)$' "$GUARD_TEST_ROOT/fixture/log"
+ok 'Enabling and disabling SSH protection reloads only the tool jail on an active service'
+reset_fixture
+touch "$GUARD_TEST_ROOT/fixture/admin-masked"
+reject apply fail2ban-enable --apply
+[[ ! -e $GUARD_TEST_ROOT/var/lib/server-guard ]]
+ok 'An administrator Fail2ban mask rejects activation before writing configuration'
+reset_fixture
+run apply fail2ban-enable --apply >/dev/null
+jail=$GUARD_TEST_ROOT/etc/fail2ban/jail.d/server-guard.local
+sed -i 's/^findtime = .*/findtime = 10m/;s/^bantime = .*/bantime = 1h/;s/^enabled = .*/enabled = YES   ; keep enabled/' "$jail"
+run apply ssh-port --port 2299 --apply >/dev/null
+grep -qx 'enabled = true' "$jail"
+grep -q 'fail2ban-client <reload> <--restart> <server-guard-sshd>' "$GUARD_TEST_ROOT/fixture/log"
+printf '14\n\n\n\ny\n0\n' | run menu > "$work/preserve-time-policy"
+grep -q '已生效' "$work/preserve-time-policy"
+grep -qx 'findtime = 10m' "$jail"
+grep -qx 'bantime = 1h' "$jail"
+ok 'Boolean aliases and existing time expressions survive SSH sync and blank policy input'
+reset_fixture
+jail=$GUARD_TEST_ROOT/etc/fail2ban/jail.d/server-guard.local
+cat > "$jail" <<'EOF'
+[server-guard-sshd]
+enabled = true
+ignoreip =
+    198.51.100.21
+    2001:db8::21
+port =
+    22
+action = administrator-custom[
+    name=preserve-this]
+maxretry =
+    8
+EOF
+run apply fail2ban-enable --maxretry 6 --apply >/dev/null
+grep -q '^ignoreip = .*198.51.100.21.*2001:db8::21' "$jail"
+! grep -Eq '^    (198.51.100.21|2001:db8::21|22)$' "$jail"
+grep -qx '    name=preserve-this]' "$jail"
+grep -qx 'maxretry = 6' "$jail"
+! grep -qx '    8' "$jail"
+sed -i 's/^enabled = true$/enabled =\n    YES ; keep enabled/' "$jail"
+run apply ssh-port --port 2299 --apply >/dev/null
+grep -qx 'enabled = true' "$jail"
+grep -q '^ignoreip = .*198.51.100.21.*2001:db8::21' "$jail"
+ok 'Multiline whitelist and managed options are normalized while custom action continuations survive'
 without_firewall() {
  local service
  for service in nftables netfilter-persistent iptables ip6tables ufw firewalld; do echo 0 > "$GUARD_TEST_ROOT/fixture/services/$service.active"; done
@@ -19,6 +101,32 @@ for family in ubuntu rocky; do
  no_recovery
  ok "$family Fail2ban enables/disables repeatedly without a firewall or a pending workflow"
 done
+reset_fixture
+run apply fail2ban-enable --apply >/dev/null
+grep -qx 'banaction = nftables-multiport' "$GUARD_TEST_ROOT/etc/fail2ban/jail.d/server-guard.local"
+ok 'Default Fail2ban action explicitly uses an available nft command'
+reset_fixture
+touch "$GUARD_TEST_ROOT/fixture/missing-nft"
+run apply fail2ban-enable --apply >/dev/null
+grep -qx 'banaction = iptables-multiport' "$GUARD_TEST_ROOT/etc/fail2ban/jail.d/server-guard.local"
+run apply fail2ban-disable --apply >/dev/null
+run apply fail2ban-enable --apply >/dev/null
+grep -qx 'banaction = iptables-multiport' "$GUARD_TEST_ROOT/etc/fail2ban/jail.d/server-guard.local"
+ok 'Missing nft falls back to available dual-stack iptables and persists the choice'
+reset_fixture
+touch "$GUARD_TEST_ROOT/fixture/missing-nft" "$GUARD_TEST_ROOT/fixture/missing-ip6tables"
+reject apply fail2ban-enable --apply
+grep -q 'No usable Fail2ban ban command' "$work/reject.log"
+[[ ! -e $GUARD_TEST_ROOT/etc/fail2ban/jail.d/server-guard.local && ! -e $GUARD_TEST_ROOT/var/lib/server-guard ]]
+ok 'Missing ban executables refuses enabling before configuration or service writes'
+for setting in 'banaction = administrator-custom' 'action = administrator-custom'; do
+ reset_fixture
+ printf '[server-guard-sshd]\nenabled = false\n%s\n' "$setting" > "$GUARD_TEST_ROOT/etc/fail2ban/jail.d/server-guard.local"
+ run apply fail2ban-enable --apply >/dev/null
+ grep -Fxq "$setting" "$GUARD_TEST_ROOT/etc/fail2ban/jail.d/server-guard.local"
+ ! grep -Eq '^banaction = (nftables|iptables)-multiport$' "$GUARD_TEST_ROOT/etc/fail2ban/jail.d/server-guard.local"
+done
+ok 'Explicit administrator actions are preserved'
 original_adapter=$GUARD_TEST_ADAPTER
 export GUARD_TEST_ADAPTER=$HERE/fail2ban_install_adapter.sh
 missing_fail2ban() {
@@ -33,9 +141,9 @@ for family in ubuntu rocky; do
  run plan fail2ban-enable > "$work/plan"
  [[ ! -e $GUARD_TEST_ROOT/var/lib/server-guard && ! -f $GUARD_TEST_ROOT/fixture/install.log ]]
  reject apply fail2ban-enable
- printf '10\nN\n0\n' | run menu > "$work/cancel"
+ printf '12\nN\n0\n' | run menu > "$work/cancel"
  [[ ! -f $GUARD_TEST_ROOT/fixture/install.log ]]
- printf '10\ny\n0\n' | run menu > "$work/install"
+ printf '12\ny\n0\n' | run menu > "$work/install"
  grep -q '已生效' "$work/install"
  [[ ! -f $GUARD_TEST_ROOT/fixture/missing-fail2ban-client && ! -f $GUARD_TEST_ROOT/fixture/fail2ban-masked ]]
  [[ $(cat "$GUARD_TEST_ROOT/fixture/services/fail2ban.active") == 1 && $(cat "$GUARD_TEST_ROOT/fixture/services/fail2ban.enabled") == 1 ]]

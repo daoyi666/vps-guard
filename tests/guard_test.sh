@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 # Real state/files/operations; only privileged OS commands cross the adapter.
 HERE=$(cd -- "$(dirname -- "$0")" && pwd)
 SCRIPT=$HERE/../server-guard.sh
@@ -14,6 +15,8 @@ reset_fixture() {
  rm -rf -- "$GUARD_TEST_ROOT"
  mkdir -p "$GUARD_TEST_ROOT"/{etc/ssh,etc/systemd/system,etc/ufw,etc/default,etc/iptables,etc/firewalld/zones,etc/fail2ban/jail.d,run/systemd/system,fixture}
  chmod 700 "$GUARD_TEST_ROOT"
+ mkdir -p "$GUARD_TEST_ROOT/var/lib/fail2ban"
+ : > "$GUARD_TEST_ROOT/var/lib/fail2ban/fail2ban.sqlite3"
  printf 'server-guard-fixture-v1\n' > "$GUARD_TEST_ROOT/.server-guard-test"
  printf 'ID=ubuntu\nVERSION_ID="24.04"\n' > "$GUARD_TEST_ROOT/etc/os-release"
  printf 'Port 2222\nInclude /etc/ssh/sshd_config.d/*.conf\n' > "$GUARD_TEST_ROOT/etc/ssh/sshd_config"
@@ -60,8 +63,8 @@ no_recovery() {
 runtime_file() { case $1 in nftables) echo "$GUARD_TEST_ROOT/fixture/nft";; firewalld) echo "$GUARD_TEST_ROOT/fixture/fw-ports";; *) echo "$GUARD_TEST_ROOT/fixture/v4";; esac; }
 persistent_file() { case $1 in nftables) echo "$GUARD_TEST_ROOT/etc/nftables.conf";; ufw) echo "$GUARD_TEST_ROOT/etc/ufw/before.rules";; firewalld) echo "$GUARD_TEST_ROOT/etc/firewalld/fixture-ports";; *) echo "$GUARD_TEST_ROOT/etc/iptables/rules.v4";; esac; }
 focus=${GUARD_TEST_FOCUS:-all}
-case $focus in all|operations|ports|menu|features|fail2ban|setup|selinux|workflow) :;; *) echo "Unknown focus: $focus"; exit 1;; esac
-for group in operations ports menu features fail2ban setup selinux workflow; do
+case $focus in all|operations|ports|menu|features|fail2ban|setup|selinux|workflow|ssh_hardening|keys) :;; *) echo "Unknown focus: $focus"; exit 1;; esac
+for group in operations ports menu features fail2ban setup selinux workflow ssh_hardening keys; do
  [[ $focus == all || $focus == "$group" ]] || continue
  export GUARD_TEST_ADAPTER=$HERE/adapter.sh
  source "$HERE/${group}_test.sh"

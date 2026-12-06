@@ -15,7 +15,14 @@ cp "$VPS_TEST_SOURCE/${url##*/}" "$out"
 MOCK
 chmod +x "$work/bin/curl"
 export PATH="$work/bin:$PATH" VPS_TEST_SOURCE=$HERE
-bash "$HERE/bootstrap.sh" --check > "$work/result"
+# Test current uncommitted sources using a disposable manifest. The repository
+# bootstrap remains pinned to its published release until the user publishes.
+cp "$HERE/bootstrap.sh" "$work/bootstrap.sh"
+for file in server-guard.sh backends.sh selinux.sh install.sh; do
+ digest=$(sha256sum "$HERE/$file"); digest=${digest%% *}
+ sed -i -E "s/^[a-f0-9]{64}  $file\$/$digest  $file/" "$work/bootstrap.sh"
+done
+bash "$work/bootstrap.sh" --check > "$work/result"
 grep -q '校验通过' "$work/result"
-if VPS_TEST_CORRUPT=1 bash "$HERE/bootstrap.sh" --check >/dev/null 2>&1; then echo 'FAIL: corrupted download accepted'; exit 1; fi
+if VPS_TEST_CORRUPT=1 bash "$work/bootstrap.sh" --check >/dev/null 2>&1; then echo 'FAIL: corrupted download accepted'; exit 1; fi
 echo 'PASS: pinned downloads checked; corruption rejected before install'

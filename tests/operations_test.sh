@@ -15,6 +15,16 @@ reject rollback
 reject apply firewall-restore --apply
 reject plan firewall-allow --port 8443 --timeout 180
 ok 'Preview, arguments, SSH context and removed workflow commands are checked without writes'
+reject apply firewall-clear --port 8443 --apply
+reject apply firewall-allow --port 8443 --scope all --apply
+reject apply fail2ban-enable --scope all --apply
+reject ports --dry-run
+reject ports --scope all
+reject recover firewall-clear --apply
+reject recover --backend ufw --apply
+reject plan firewall-allow --port 8443 --apply
+[[ ! -e $GUARD_TEST_ROOT/var/lib/server-guard ]]
+ok 'Unused scope, port and execution options cannot silently change the requested operation'
 for backend in iptables nftables ufw firewalld; do
  reset_fixture "$backend"
  run apply firewall-allow --port 8443 --apply > "$work/apply"
