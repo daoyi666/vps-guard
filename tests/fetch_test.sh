@@ -7,12 +7,13 @@ FETCH=$HERE/../fetch.sh
 work=$(mktemp -d "$TMPDIR/guard-package.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/server-guard"
-cp "$HERE/../server-guard.sh" "$HERE/../backends.sh" "$HERE/../selinux.sh" "$FETCH" "$work/server-guard/"
+cp "$HERE/../server-guard.sh" "$HERE/../backends.sh" "$HERE/../selinux.sh" "$HERE/../time-sync.sh" "$FETCH" "$work/server-guard/"
 tar -C "$work" -czf "$work/good.tar.gz" server-guard
 sum=$(sha256sum "$work/good.tar.gz"); sum=${sum%% *}
 bash "$FETCH" --archive "$work/good.tar.gz" --sha256 "$sum" --output "$work/delivery" >/dev/null
 cmp "$work/server-guard/server-guard.sh" "$work/delivery/server-guard.sh"
 cmp "$work/server-guard/selinux.sh" "$work/delivery/selinux.sh"
+cmp "$work/server-guard/time-sync.sh" "$work/delivery/time-sync.sh"
 [[ $(stat -c %a "$work/delivery") == 700 ]]
 if bash "$FETCH" --archive "$work/good.tar.gz" --sha256 "$sum" --output "$work/delivery" >/dev/null 2>&1; then echo 'FAIL: existing output overwritten'; exit 1; fi
 if bash "$FETCH" --archive "$work/good.tar.gz" --sha256 "${sum//?/0}" --output "$work/bad" >/dev/null 2>&1; then echo 'FAIL: checksum mismatch accepted'; exit 1; fi

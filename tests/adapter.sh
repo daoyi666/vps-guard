@@ -82,6 +82,16 @@ case $cmd in
   fi;;
  systemctl)
   case "$*" in
+   'show -p LoadState --value systemd-timesyncd'|'show -p LoadState --value chrony'|'show -p LoadState --value chronyd'|'show -p LoadState --value ntp'|'show -p LoadState --value ntpd')
+    s=${*: -1}; if [[ -f $F/time-$s-loaded ]]; then echo loaded; else echo not-found; fi;;
+   'is-active --quiet systemd-timesyncd'|'is-active --quiet chrony'|'is-active --quiet chronyd'|'is-active --quiet ntp'|'is-active --quiet ntpd')
+    s=${*: -1}; [[ -f $F/time-$s-active || ($s == ntp && -f $F/time-other-active) ]] || exit 3;;
+   'is-enabled --quiet systemd-timesyncd'|'is-enabled --quiet chrony'|'is-enabled --quiet chronyd'|'is-enabled --quiet ntp'|'is-enabled --quiet ntpd')
+    s=${*: -1}; [[ -f $F/time-$s-enabled ]] || exit 1;;
+   'enable --now systemd-timesyncd'|'enable --now chrony'|'enable --now chronyd')
+    s=${*: -1}; touch "$F/time-$s-active" "$F/time-$s-loaded" "$F/time-$s-enabled"; echo yes > "$F/time-synced";;
+   'restart systemd-timesyncd'|'restart chrony'|'restart chronyd')
+    s=${*: -1}; touch "$F/time-$s-active"; echo yes > "$F/time-synced";;
    'is-system-running') [[ ! -f $F/systemd ]] || exit 1; echo running;;
    'is-active --quiet ssh.socket') [[ -f $F/socket ]] || exit 3;;
    'is-enabled --quiet ssh.socket') [[ -f $F/socket || -f $F/socket-runtime ]] || exit 3;;
@@ -133,6 +143,22 @@ case $cmd in
    'start firewalld'|'stop firewalld'|'enable firewalld'|'disable firewalld'|'start ufw'|'stop ufw'|'enable ufw'|'disable ufw'|'enable nftables'|'disable nftables'|'start nftables'|'stop nftables'|'enable netfilter-persistent'|'disable netfilter-persistent'|'start netfilter-persistent'|'stop netfilter-persistent'|'enable iptables'|'disable iptables'|'start iptables'|'stop iptables'|'enable ip6tables'|'disable ip6tables'|'start ip6tables'|'stop ip6tables'|'start fail2ban'|'stop fail2ban'|'enable fail2ban'|'disable fail2ban') service_change "$@";;
    *) bad "$@";;
   esac;;
+ timedatectl)
+  case "$*" in
+   'show -p NTP --value') if [[ -f $F/time-ntp ]]; then cat "$F/time-ntp"; else echo no; fi;;
+   'show -p NTPSynchronized --value') if [[ -f $F/time-synced ]]; then cat "$F/time-synced"; else echo no; fi;;
+   'set-ntp true') echo yes > "$F/time-ntp";;
+   *) bad "$@";;
+  esac;;
+ apt-get)
+  case "$*" in
+   update) :;;
+   '-y install systemd-timesyncd') touch "$F/time-systemd-timesyncd-loaded";;
+   *) bad "$@";;
+  esac;;
+ dnf)
+  [[ $* == '-y install chrony' ]] || bad "$@"
+  touch "$F/time-chronyd-loaded";;
  sshd)
   case ${1:-} in
    -T) [[ ! -f $F/sshd-T ]] || exit 1; if [[ -f $F/sshd-output ]]; then cat "$F/sshd-output"; else printf 'port 2222\nport 2200\npasswordauthentication yes\n'; fi;;

@@ -4,7 +4,7 @@ set -Eeuo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 umask 077
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-VERSION=2.1.0
+VERSION=2.2.0
 LANGUAGE=zh ROOT='' ADAPTER='' MODE=${1:-menu} ACTION='' PORT='' TO_PORT='' PROTO=tcp PROTO_SET=0 ID='' SCOPE=owned APPLY=0 DRY=0 BACKEND_REQUEST='' MENU_EXTRA=0
 F2B_MAXRETRY='' F2B_FINDTIME='' F2B_BANTIME='' F2B_OPTIONS=0
 F2B_INCREMENT='' F2B_FACTOR='' F2B_MAXTIME=''
@@ -111,6 +111,7 @@ Read-only queries:
   audit                     Read-only exposed listeners and baseline security check
   fail2ban-status           Show Fail2ban service and jail status
   fail2ban-logs             Show recent Fail2ban journal and file logs
+  time-check                Check NTP and clock synchronization without changes
 
 Actions (use with plan or apply ... --apply):
   firewall-setup            Install and enable UFW (Debian/Ubuntu) or firewalld (RHEL)
@@ -133,6 +134,7 @@ Actions (use with plan or apply ... --apply):
   fail2ban-unban            Unban IP or all (--ip ADDR|all)
   fail2ban-whitelist        Add persistent whitelist IP/CIDR (--ip ADDR[/CIDR])
   fail2ban-whitelist-remove Remove whitelist IP/CIDR (--ip ADDR[/CIDR])
+  time-repair               Install/enable time sync and verify it
   backups-prune             Remove old backups (--keep N, default 10)
   uninstall                 Uninstall VPS Guard scripts (--prefix /usr/local)
 EOF
@@ -157,6 +159,7 @@ VPS Guard - 面向 Linux VPS 的独立防火墙、SSH 与 Fail2ban 保护工具
   audit                     只读检查公网暴露监听端口与基础安全参数
   fail2ban-status           查看 Fail2ban 服务、jail 参数与封禁列表
   fail2ban-logs             查看 Fail2ban 最近日志
+  time-check                只读检查自动校时与系统时钟同步状态
 
 变更动作（配合 plan 预览，或 apply ... --apply 执行）：
   firewall-setup            安装并启用 UFW（Debian/Ubuntu）或 firewalld（RHEL）
@@ -179,6 +182,7 @@ VPS Guard - 面向 Linux VPS 的独立防火墙、SSH 与 Fail2ban 保护工具
   fail2ban-unban            解封指定 IP 或全部（--ip 地址|all）
   fail2ban-whitelist        添加持久白名单 IP/CIDR（--ip 地址或网段）
   fail2ban-whitelist-remove 移除白名单 IP/CIDR（--ip 地址或网段）
+  time-repair               安装/启用自动校时并验证结果
   backups-prune             清理旧备份（--keep 保留份数，默认 10）
   uninstall                 卸载 VPS Guard 脚本本体（保留防火墙与 SSH 配置）
 EOF
@@ -205,7 +209,7 @@ while (($#)); do
     --ban-factor) F2B_FACTOR=$2; F2B_OPTIONS=1; MENU_EXTRA=1;;
     --ban-maxtime) F2B_MAXTIME=$2; F2B_OPTIONS=1; MENU_EXTRA=1;;
    esac; shift 2;;
-  ssh-key-import|ssh-key-delete|firewall-setup|firewall-start|firewall-restart|firewall-allow|firewall-edit|firewall-delete|firewall-disable|firewall-clear|ssh-port|ssh-key-only|ssh-close-port|fail2ban-enable|fail2ban-disable|fail2ban-restart|fail2ban-unban|fail2ban-whitelist|fail2ban-whitelist-remove|backups-prune|uninstall)
+  ssh-key-import|ssh-key-delete|firewall-setup|firewall-start|firewall-restart|firewall-allow|firewall-edit|firewall-delete|firewall-disable|firewall-clear|ssh-port|ssh-key-only|ssh-close-port|fail2ban-enable|fail2ban-disable|fail2ban-restart|fail2ban-unban|fail2ban-whitelist|fail2ban-whitelist-remove|time-repair|backups-prune|uninstall)
    [[ -z $ACTION ]] || die 'only one action / 每次仅一个动作'; ACTION=$1; shift;;
   *) die 'unknown argument / 未知参数';;
  esac
@@ -231,7 +235,7 @@ fi
 [[ $MODE != plan || $APPLY == 0 ]] || die 'plan cannot take --apply / 预览不能同时指定执行'
 [[ -z $BACKEND_REQUEST || $BACKEND_REQUEST =~ ^(nftables|iptables|ufw|firewalld)$ ]] || die 'invalid backend'
 case $MODE in confirm|rollback) die 'Confirmation and rollback commands were removed; successful changes take effect immediately / 确认和回退命令已取消，成功执行后直接生效';; esac
-[[ $MODE =~ ^(menu|status|ssh-status|ssh-keys|ports|rules|backups|audit|fail2ban-status|fail2ban-logs|plan|apply|recover)$ ]] || die 'use menu/status/ssh-status/ssh-keys/ports/rules/backups/audit/fail2ban-status/fail2ban-logs/plan/apply or --help'
+[[ $MODE =~ ^(menu|status|ssh-status|ssh-keys|ports|rules|backups|audit|fail2ban-status|fail2ban-logs|time-check|plan|apply|recover)$ ]] || die 'use menu/status/ssh-status/ssh-keys/ports/rules/backups/audit/fail2ban-status/fail2ban-logs/time-check/plan/apply or --help'
 if [[ -n $PRUNE_KEEP ]] || [[ $ACTION == backups-prune ]]; then
  [[ $ACTION == backups-prune && ($MODE == plan || $MODE == apply) ]] || die '--keep requires plan/apply backups-prune'
  [[ -z $PORT$TO_PORT$TARGET_IP$BACKEND_REQUEST && $SCOPE == owned && $F2B_OPTIONS == 0 && $KEY_OPTIONS == 0 && $PROTO_SET == 0 && $UNINSTALL_PREFIX_SET == 0 ]] || die 'backups-prune takes only --keep'
@@ -301,6 +305,8 @@ CONFIG_PATHS=(etc/nftables.conf etc/iptables etc/sysconfig/iptables etc/sysconfi
 source "$HERE/backends.sh"
 # shellcheck source=selinux.sh
 source "$HERE/selinux.sh"
+# shellcheck source=time-sync.sh
+source "$HERE/time-sync.sh"
 secure_paths() {
  local p parent link unit
  for p in "$STATE" "$UNITS" "$UNITS/multi-user.target.wants" "$UNITS/timers.target.wants" "$UNITS/server-guard-boot.service" "$UNITS/server-guard-rollback.service" "$UNITS/server-guard-rollback.timer" "${CONFIG_PATHS[@]/#/$ROOT/}"; do
@@ -1493,7 +1499,7 @@ uninstall_guard() (
  [[ ! -e $launcher ]] || rm -f -- "$launcher"
  if [[ -d $target ]]; then
   local file
-  for file in server-guard.sh backends.sh selinux.sh .vpsmanager-guard; do
+  for file in server-guard.sh backends.sh selinux.sh time-sync.sh .vpsmanager-guard; do
    [[ ! -e $target/$file ]] || rm -f -- "$target/$file"
   done
   rmdir -- "$target" 2>/dev/null || true
@@ -2148,6 +2154,29 @@ menu_status_maintenance() {
   esac
  done
 }
+menu_time_sync() {
+ local choice
+ while :; do
+  if [[ $LANGUAGE == en ]]; then
+   ui_printf title '\n=== Time synchronization ===\n'
+   ui_printf info ' 1 Check time sync (read-only)\n'
+   ui_printf warning ' 2 Repair time sync\n'
+   ui_printf muted ' 0 Back to main menu\n'; ui_printf prompt 'Choose: '
+  else
+   ui_printf title '\n=== 时间同步 ===\n'
+   ui_printf info ' 1 检查时间同步（只读）\n'
+   ui_printf warning ' 2 修复时间同步\n'
+   ui_printf muted ' 0 返回主菜单\n'; ui_printf prompt '请选择：'
+  fi
+  menu_read || return 0; choice=$REPLY
+  case $choice in
+   0) return 0;;
+   1) menu_invoke time-check || true; menu_pause;;
+   2) menu_change time-repair || true;;
+   *) say 'Unknown choice.' '选项无效。' warning;;
+  esac
+ done
+}
 menu_wizard() {
  local choice fw_state fw_ok ports_ok keys_ok ssh_port_ok f2b_ok keyonly_ok next_step
  local fw_raw ssh_cfg ssh_pw ssh_kbd ssh_key ssh_am ssh_cnt owned_out port_in sudo_home
@@ -2420,6 +2449,7 @@ menu() {
    ui_printf success ' 4 Fail2ban protection     '; ui_printf muted '(enable/policy/bans/whitelist/logs)\n'
    ui_printf info    ' 5 Status and backups      '; ui_printf muted '(overview/rules/backups/prune/uninstall)\n'
    ui_printf success ' 6 Hardening wizard        '; ui_printf muted '(guided first-time setup checklist)\n'
+   ui_printf info    ' 7 Time synchronization    '; ui_printf muted '(check/repair)\n'
    ui_printf muted   ' 0 Exit\n'; ui_printf prompt 'Choose: '
   else
    ui_printf title '\n╔══════════ 服务器保护菜单 ══════════╗\n'
@@ -2431,6 +2461,7 @@ menu() {
    ui_printf success ' 4 Fail2ban 防护   '; ui_printf muted '（安装/参数/递增封禁/解封/白名单/日志）\n'
    ui_printf info    ' 5 状态与备份      '; ui_printf muted '（综合状态/完整规则/备份清理/卸载）\n'
    ui_printf success ' 6 新机加固向导    '; ui_printf muted '（按推荐顺序逐步完成基础加固）\n'
+   ui_printf info    ' 7 时间同步        '; ui_printf muted '（检查/修复）\n'
    ui_printf muted   ' 0 退出\n'; ui_printf prompt '请选择：'
   fi
   menu_read || return 0
@@ -2443,10 +2474,21 @@ menu() {
    4) menu_fail2ban;;
    5) menu_status_maintenance;;
    6) menu_wizard;;
+   7) menu_time_sync;;
    *) say 'Unknown choice.' '选项无效。' warning;;
   esac
  done
 }
+if [[ $MODE == time-check || $ACTION == time-repair ]]; then
+ [[ -z $PORT$TO_PORT$TARGET_IP$BACKEND_REQUEST$ID$KEY_USER$KEY_FILE$KEY_URL$KEY_GITHUB$KEY_DIGEST$KEY_LINE$PRUNE_KEEP && $SCOPE == owned && $F2B_OPTIONS == 0 && $KEY_OPTIONS == 0 && $PROTO_SET == 0 && $UNINSTALL_PREFIX_SET == 0 ]] || die 'time commands take no other options / 时间同步命令不接受其他参数'
+ if [[ $MODE == time-check ]]; then
+  [[ -z $ACTION && $APPLY == 0 && $DRY == 0 ]] || die 'time-check is read-only / 时间检查只读'
+  platform; time_sync_report; exit
+ fi
+ [[ $MODE == plan || $MODE == apply ]] || die 'time-repair requires plan/apply'
+ [[ $MODE != apply || $APPLY == 1 || $DRY == 1 ]] || die 'time-repair requires --apply / 修复需要 --apply'
+ time_sync_repair; exit
+fi
 if [[ $ACTION == ssh-key-import || $ACTION == ssh-key-delete || $MODE == ssh-keys ]]; then key_command; exit; fi
 if [[ $ACTION == backups-prune ]]; then backups_prune; exit; fi
 if [[ $ACTION == uninstall ]]; then uninstall_guard; exit; fi

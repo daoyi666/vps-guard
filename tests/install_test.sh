@@ -10,7 +10,7 @@ mkdir -p "$GUARD_TEST_ROOT"
 chmod 700 "$GUARD_TEST_ROOT"
 printf 'server-guard-fixture-v1\n' > "$GUARD_TEST_ROOT/.server-guard-test"
 bash "$HERE/../install.sh" --prefix "$prefix" > "$work/output"
-for file in server-guard.sh backends.sh selinux.sh; do cmp "$HERE/../$file" "$prefix/lib/vpsmanager/server-guard/$file"; done
+for file in server-guard.sh backends.sh selinux.sh time-sync.sh; do cmp "$HERE/../$file" "$prefix/lib/vpsmanager/server-guard/$file"; done
 [[ -x $prefix/bin/vps-guard ]]
 printf '0\n' | PATH="$prefix/bin:$PATH" script -q -c vps-guard /dev/null > "$work/menu"
 grep -q '服务器保护菜单' "$work/menu"
