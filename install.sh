@@ -22,7 +22,7 @@ for path in "$prefix" "$prefix/lib" "$prefix/lib/vpsmanager" "$target" "$prefix/
 done
 if [[ -e $target && ! -f $target/.vpsmanager-guard ]]; then echo '目标目录不属于本工具，拒绝覆盖' >&2; exit 1; fi
 if [[ -e $launcher ]] && ! { [[ -f $launcher ]] && sed -n '2p' "$launcher" | grep -qx '# vpsmanager-server-guard-launcher-v1'; }; then echo 'vps-guard 命令已存在，拒绝覆盖' >&2; exit 1; fi
-for file in server-guard.sh backends.sh selinux.sh; do
+for file in server-guard.sh backends.sh selinux.sh time-sync.sh; do
  [[ -f $HERE/$file && ! -L $HERE/$file ]] || { echo "缺少脚本: $file" >&2; exit 1; }
  [[ ! -L $target/$file ]] || { echo "拒绝覆盖符号链接: $target/$file" >&2; exit 1; }
  bash -n "$HERE/$file"
@@ -30,7 +30,7 @@ done
 [[ ! -L $target/.vpsmanager-guard ]] || { echo '拒绝符号链接标记文件' >&2; exit 1; }
 install -d -m 755 "$target" "$prefix/bin"
 printf '%s\n' 'vpsmanager-server-guard-v1' > "$target/.vpsmanager-guard"
-for file in server-guard.sh backends.sh selinux.sh; do install -m 755 "$HERE/$file" "$target/$file"; done
+for file in server-guard.sh backends.sh selinux.sh time-sync.sh; do install -m 755 "$HERE/$file" "$target/$file"; done
 printf '#!/bin/bash\n# vpsmanager-server-guard-launcher-v1\nexport PATH=/usr/sbin:/usr/bin:/sbin:/bin\nif [[ $(id -u) != 0 ]]; then exec sudo --preserve-env=SSH_CONNECTION,NO_COLOR /bin/bash %q "$@"; fi\nexec /bin/bash %q "$@"\n' "$target/server-guard.sh" "$target/server-guard.sh" > "$launcher"
 chmod 755 "$launcher"
 legacy=$prefix/bin/vpsguard

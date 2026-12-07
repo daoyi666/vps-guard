@@ -6,7 +6,7 @@ import re
 import subprocess
 
 root = Path(__file__).resolve().parent.parent
-files = ("server-guard.sh", "backends.sh", "selinux.sh", "install.sh")
+files = ("server-guard.sh", "backends.sh", "selinux.sh", "time-sync.sh", "install.sh")
 
 
 def git(*args):
@@ -14,7 +14,7 @@ def git(*args):
 
 
 if git("status", "--porcelain", "--", *files):
-    raise SystemExit("Commit the four runtime scripts first; bootstrap was not changed.")
+    raise SystemExit("Commit the five runtime scripts first; bootstrap was not changed.")
 commit = git("rev-parse", "HEAD").decode().strip()
 if not re.fullmatch(r"[0-9a-f]{40}", commit):
     raise SystemExit("Expected a full SHA-1 commit ID.")

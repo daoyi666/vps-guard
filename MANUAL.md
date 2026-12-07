@@ -17,7 +17,7 @@ vps-guard
 
 ## 菜单与颜色
 
-主菜单顶部显示只读实时仪表盘（防火墙、SSH、Fail2ban 当前状态及下一步提示），下方分为 6 个一级模块：
+主菜单顶部显示只读实时仪表盘（防火墙、SSH、Fail2ban 当前状态及下一步提示），下方分为 7 个一级模块：
 
 SSH 摘要来自 `sshd -T` 的全局配置，不覆盖特定账户或来源的 `Match` 规则。密码认证与键盘交互认证均会检查；读取失败或无法确认可用的公钥认证时提示进一步检查。关闭原登录方式前仍需用独立连接验证。
 
@@ -55,7 +55,10 @@ SSH 摘要来自 `sshd -T` 的全局配置，不覆盖特定账户或来源的 `
 | **5** 状态与备份 | `5 → 5` | 清理旧备份（保留最近 N 份，默认 10 份） |
 | **5** 状态与备份 | `5 → 6` | 卸载 VPS Guard 工具本体（自动识别安装目录并在卸载后退出） |
 | **6** 新机加固向导 | `6` | 实时 Checklist 引导完成首次基础加固 |
+| **7** 时间同步 | `7 → 1` / `7 → 2` | 分别执行只读检查、预览后确认修复 |
 | **0** 退出 / 返回 | `0` | 退出主菜单；子菜单中返回上级 |
+
+时间同步检查只读取 `timedatectl` 和时间服务状态，显示 `NTP`、`NTPSynchronized`、服务名称及开机自启状态；未同步或未自启时返回非零状态。修复前可单独预览，执行需 `--apply` 或菜单确认。Debian/Ubuntu 优先使用已有时间服务，否则安装并启用 `systemd-timesyncd`；RHEL 系默认安装并启用 `chronyd`。运行中的其他时间服务不会被替换；已安装但停用的传统 `ntp/ntpd` 需要人工处理。修复后最多等待 60 秒验证同步，超时会报错。此功能不会直接将硬件时钟写入系统时钟，也不创建防火墙/SSH 配置备份。
 
 恢复、确认和回退功能已移除。命令行动作名称不变，自动化调用应使用这些名称。操作前使用 `[y/N]`，Y/y 执行，N/n、回车或输入结束取消，其他输入重新提示。交互终端下执行操作或查看输出后会提示“按回车键继续”，防止结果被菜单顶出屏幕；非交互管道输入不会阻塞等待。
 
@@ -86,6 +89,9 @@ sudo bash ./server-guard.sh backups
 sudo bash ./server-guard.sh status
 sudo bash ./server-guard.sh audit
 sudo bash ./server-guard.sh ssh-status
+sudo bash ./server-guard.sh time-check
+sudo bash ./server-guard.sh plan time-repair
+sudo bash ./server-guard.sh apply time-repair --apply
 sudo --preserve-env=SSH_CONNECTION bash ./server-guard.sh plan firewall-allow --port 8443
 sudo --preserve-env=SSH_CONNECTION bash ./server-guard.sh apply firewall-allow --port 8443 --apply
 sudo --preserve-env=SSH_CONNECTION bash ./server-guard.sh apply firewall-allow --port 51820 --proto udp --apply
@@ -253,7 +259,7 @@ backups 验证备份校验和并显示动作、后端和结果，不显示保存
 
 bootstrap 固定同一提交的文件并校验 SHA256。fetch.sh 只下载、校验、解包固定 release 或离线包，不执行下载内容，拒绝链接、设备文件、重复或非预期成员；在线模式需要明确 --repo、固定 --version 和可信 --sha256，不能使用 main/latest/HEAD。
 
-本地修改尚未发布时，在代码目录执行 `sudo bash install.sh` 安装本地版本；在线 bootstrap 仍会安装它所固定的已发布版本。自行发布时，先提交功能代码，再运行 `python3 tools/pin-bootstrap.py` 更新 bootstrap 的固定提交及四个文件的 SHA256，审核并提交 bootstrap 后一并推送。该辅助脚本不会提交或推送；功能脚本有未提交修改时拒绝更新。推送后运行 `bash bootstrap.sh --check` 验证在线下载。
+本地修改尚未发布时，在代码目录执行 `sudo bash install.sh` 安装本地版本；在线 bootstrap 仍会安装它所固定的已发布版本。自行发布时，先提交功能代码，再用项目虚拟环境运行 `tools/pin-bootstrap.py` 更新 bootstrap 的固定提交及五个文件的 SHA256，审核并提交 bootstrap 后一并推送。该辅助脚本不会提交或推送；功能脚本有未提交修改时拒绝更新。推送后运行 `bash bootstrap.sh --check` 验证在线下载。
 
 Linux 隔离夹具需要 root 和独立 TMPDIR，真实 Unix 权限必须有效。网络及服务命令经过严格适配器，检查配置备份或服务操作锁及审计流程，不会操作宿主真实防火墙或 SSH。测试命令：
 

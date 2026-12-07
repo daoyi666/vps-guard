@@ -10,8 +10,8 @@ grep -q 'Fail2ban：' "$work/menu-default"
 ! grep -q '^MUTATE' "$GUARD_TEST_ROOT/fixture/log"
 for language in zh en; do
  printf '0\n' | run menu --lang "$language" > "$work/menu-order-$language"
- numbers=$(awk '/^( 1| 2| 3| 4| 5| 6| 0) / {print $1}' "$work/menu-order-$language" | tr '\n' ' ')
- [[ $numbers == "1 2 3 4 5 6 0 " ]]
+ numbers=$(awk '/^( 1| 2| 3| 4| 5| 6| 7| 0) / {print $1}' "$work/menu-order-$language" | tr '\n' ' ')
+ [[ $numbers == "1 2 3 4 5 6 7 0 " ]]
 done
 run --help > "$work/help-zh"; grep -q 'backups-prune' "$work/help-zh"
 run --help --lang en > "$work/help-en"; grep -q 'ssh-key-delete' "$work/help-en"
@@ -19,7 +19,17 @@ run --version > "$work/version"; grep -q '^VPS Guard ' "$work/version"
 ! grep -q '14 确认变更\|15 手工回退\|13 恢复防火墙\|21 公钥' "$work/menu-default"
 if printf '0\n' | run menu --dry-run > "$work/menu-rejected" 2>&1; then exit 1; fi
 if printf '0\n' | run menu --backend nftables > "$work/menu-rejected" 2>&1; then exit 1; fi
-ok 'Main menu displays read-only dashboard with five grouped modules and rejects ignored command options'
+ok 'Main menu displays read-only dashboard with seven grouped modules and rejects ignored command options'
+reset_fixture
+printf 'no\n' > "$GUARD_TEST_ROOT/fixture/time-synced"
+printf '7\n1\n0\n0\n' | run menu > "$work/menu-time-check"
+grep -q 'NTPSynchronized=no' "$work/menu-time-check"
+! grep -q 'apt-get\|timedatectl <set-ntp>' "$GUARD_TEST_ROOT/fixture/log"
+printf '7\n2\nn\n0\n0\n' | run menu > "$work/menu-time-cancel"
+! grep -q 'apt-get\|timedatectl <set-ntp>' "$GUARD_TEST_ROOT/fixture/log"
+printf '7\n2\ny\n0\n0\n' | run menu > "$work/menu-time-repair"
+grep -q 'NTPSynchronized=yes' "$work/menu-time-repair"
+ok 'Time submenu separates read-only check from confirmed repair'
 reset_fixture
 printf '2\n1\n0\n0\n' | run menu > "$work/menu-view"
 grep -q 'SSH 保护端口' "$work/menu-view"
@@ -54,7 +64,7 @@ grep -q 'status=applied integrity=ok' "$work/menu-policy-twice"
 ! grep -q 'one pending transaction' "$work/menu-policy-twice"
 no_recovery
 ok 'Repeated Fail2ban configuration stays inside submenu 4 without confirmation ID or rollback'
-printf '7\n12\n21\n0\n' | run menu > "$work/menu-removed"
+printf '8\n12\n21\n0\n' | run menu > "$work/menu-removed"
 [[ $(grep -c '选项无效' "$work/menu-removed") == 3 ]]
 printf '5\n1\n0\n0\n' | run menu > "$work/menu-status"
 grep -q '无需二次确认' "$work/menu-status"

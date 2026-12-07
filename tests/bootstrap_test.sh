@@ -18,7 +18,7 @@ export PATH="$work/bin:$PATH" VPS_TEST_SOURCE=$HERE
 # Test current uncommitted sources using a disposable manifest. The repository
 # bootstrap remains pinned to its published release until the user publishes.
 cp "$HERE/bootstrap.sh" "$work/bootstrap.sh"
-for file in server-guard.sh backends.sh selinux.sh install.sh; do
+for file in server-guard.sh backends.sh selinux.sh time-sync.sh install.sh; do
  digest=$(sha256sum "$HERE/$file"); digest=${digest%% *}
  sed -i -E "s/^[a-f0-9]{64}  $file\$/$digest  $file/" "$work/bootstrap.sh"
 done

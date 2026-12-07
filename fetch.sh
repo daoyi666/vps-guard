@@ -40,13 +40,13 @@ fi
 printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check --status || die 'SHA256 mismatch / 校验失败'
 tar -tzf "$archive" > "$stage/members"
 while IFS= read -r member; do
- case $member in server-guard/|server-guard/server-guard.sh|server-guard/backends.sh|server-guard/selinux.sh|server-guard/fetch.sh|server-guard/SERVER_GUARD.md) :;; *) die 'unexpected archive member / 包含非预期文件';; esac
+ case $member in server-guard/|server-guard/server-guard.sh|server-guard/backends.sh|server-guard/selinux.sh|server-guard/time-sync.sh|server-guard/fetch.sh|server-guard/SERVER_GUARD.md) :;; *) die 'unexpected archive member / 包含非预期文件';; esac
 done < "$stage/members"
 [[ $(sort "$stage/members" | uniq -d | wc -l) == 0 ]] || die 'duplicate archive member'
 tar -tvzf "$archive" > "$stage/types"
 awk 'substr($0,1,1)!="-" && substr($0,1,1)!="d" {exit 1} {size+=$3} END {if(size>10485760)exit 1}' "$stage/types" || die 'links/devices/oversized contents refused'
 tar -xzf "$archive" -C "$stage" --no-same-owner --no-same-permissions
-for file in server-guard.sh backends.sh selinux.sh fetch.sh; do
+for file in server-guard.sh backends.sh selinux.sh time-sync.sh fetch.sh; do
  [[ -f $stage/server-guard/$file && ! -L $stage/server-guard/$file ]] || die 'incomplete bundle'
  bash -n "$stage/server-guard/$file" || die 'invalid Bash syntax in bundle'
 done
